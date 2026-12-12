@@ -686,9 +686,9 @@ void native_stop_video_stream(const char* dummy_path)
 }
 
 
-// raw H264 (Annex B) frame from toxcore
-static void t_toxav_receive_video_frame_h264_cb(ToxAV *av, uint32_t friend_number,
-        const uint8_t *buf, const uint32_t buf_size, void *user_data)
+// raw H264 (Annex B) frame from toxcore, pts is the record time of the sender in ms
+static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_number,
+        const uint8_t *buf, const uint32_t buf_size, void *user_data, uint64_t pts)
 {
     if (!is_streaming_active)
     {
@@ -710,7 +710,7 @@ static void t_toxav_receive_video_frame_h264_cb(ToxAV *av, uint32_t friend_numbe
         }
     }
 
-    koditox_stream_video(buf, buf_size);
+    koditox_stream_video(buf, buf_size, pts);
 }
 
 
@@ -979,7 +979,7 @@ EXPORT int start_tox_service() {
     toxav_callback_bit_rate_status(global_toxav, t_toxav_bit_rate_status_cb, NULL);
     toxav_callback_video_receive_frame(global_toxav, t_toxav_receive_video_frame_cb, NULL);
     toxav_callback_video_receive_frame_pts(global_toxav, t_toxav_receive_video_frame_pts_cb, NULL);
-    toxav_callback_video_receive_frame_h264(global_toxav, t_toxav_receive_video_frame_h264_cb, NULL);
+    toxav_callback_video_receive_frame_h264_pts(global_toxav, t_toxav_receive_video_frame_h264_pts_cb, NULL);
     // -----------------
     toxav_callback_audio_receive_frame(global_toxav, t_toxav_receive_audio_frame_cb, NULL);
     toxav_callback_audio_receive_frame_pts(global_toxav, t_toxav_receive_audio_frame_pts_cb, NULL);

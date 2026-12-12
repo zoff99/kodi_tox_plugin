@@ -376,7 +376,7 @@ void koditox_stream_reset(void)
 }
 
 // g_lock must be held
-static void write_video(const uint8_t *data, size_t size)
+static void write_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms)
 {
     bool has_sps = (koditox_find_h264_nal(data, size, NAL_SPS) >= 0);
     bool has_idr = (koditox_find_h264_nal(data, size, NAL_IDR) >= 0);
@@ -428,7 +428,7 @@ static void write_video(const uint8_t *data, size_t size)
     }
 }
 
-void koditox_stream_video(const uint8_t *data, size_t size)
+void koditox_stream_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms)
 {
     if (data == NULL || size == 0)
     {
@@ -438,7 +438,7 @@ void koditox_stream_video(const uint8_t *data, size_t size)
     pthread_mutex_lock(&g_lock);
     if (g_output != NULL)
     {
-        write_video(data, size);
+        write_video(data, size, sender_pts_ms);
     }
     pthread_mutex_unlock(&g_lock);
 }

@@ -25,8 +25,9 @@ void koditox_stream_stop(void);
 // forget the current stream (for example when a new call comes in)
 void koditox_stream_reset(void);
 
-// one H264 frame in Annex B format
-void koditox_stream_video(const uint8_t *data, size_t size);
+// one H264 frame in Annex B format.
+// sender_pts_ms is the record time of the sender, 0 if unknown.
+void koditox_stream_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms);
 
 // interleaved PCM audio. sample_count is per channel.
 // sender_pts_ms is the record time of the sender, 0 if unknown.
