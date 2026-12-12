@@ -55,7 +55,6 @@ extern "C" {
 #endif
 
 #define MAX_PATH_LEN 2048
-#define PIPE_WRITE(ptr, size, count, stream) fwrite(ptr, size, count, stream)
 #define DEFAULT_GLOBAL_VID_BITRATE_NORMAL_QUALITY 600
 #define DEFAULT_GLOBAL_AUD_BITRATE 32
 // Kodi reads the MPEG-TS stream from this UDP port on localhost
@@ -63,9 +62,6 @@ extern "C" {
 
 static SOCKET_TYPE udp_socket = INVALID_SOCKET;
 static struct sockaddr_in kodi_addr;
-static uint8_t ts_packet_counter = 0;
-static uint32_t frame_count = 0;
-static uint32_t c_pts_counter = 0;
 
 
 static char g_profile_dir[MAX_PATH_LEN] = {0};
@@ -74,7 +70,6 @@ static ToxAV *global_toxav = NULL;
 static char g_tox_id_hexstr[TOX_ADDRESS_SIZE * 2 + 1] = {0};
 static const char *tox_name = "KodiTox";
 
-static FILE *video_pipe = NULL;
 volatile int is_streaming_active = 0;
 static uint32_t current_video_width = 0;
 static uint32_t current_video_height = 0;
@@ -477,34 +472,6 @@ static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
 
 
 
-// Maps Program 1 to PMT PID 0x1000. Remaining bytes automatically padded.
-static const uint8_t pat_packet[188] = {
-    0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xB0, 0x0D, 
-    0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xE1, 
-    0x00, 0xE8, 0xF9, 0x5E, 0x7D
-};
-
-// Specifies Stream Type 0x1B (H.264 Video) on PID 0x1001. Remaining bytes automatically padded.
-static const uint8_t pmt_packet[188] = {
-    0x47, 0x50, 0x00, 0x10, 0x00, 0x02, 0xB0, 0x12, 
-    0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 
-    0x00, 0x1B, 0xE1, 0x01, 0xF0, 0x00, 0x2A, 0xB0, 
-    0x93, 0xA3
-};
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // Helper to read individual bits from the raw SPS byte array
 typedef struct {
     const uint8_t *data;
@@ -717,61 +684,6 @@ void native_stop_video_stream(const char* dummy_path)
     WSACleanup();
 #endif
 }
-
-
-static void send_video_ts_packet(const uint8_t *payload_chunk, size_t size, int is_start_of_frame) {
-    uint8_t packet[188]; // Make sure [188] is explicitly declared here
-    
-    packet[0] = 0x47; // Sync Byte
-    
-    // Set PID 0x1001 (Video Stream)
-    packet[1] = (is_start_of_frame ? 0x40 : 0x00) | 0x10; 
-    packet[2] = 0x01; 
-    
-    // Continuity Counter
-    packet[3] = 0x10 | (ts_packet_counter & 0x0F); 
-    ts_packet_counter++;
-
-    // Copy payload data up to 184 bytes
-    memcpy(&packet[4], payload_chunk, size);
-    
-    // Fill the remainder of the packet with 0xFF padding if data block is short
-    if (size < 184) {
-        memset(&packet[4 + size], 0xFF, 184 - size);
-    }
-
-    sendto(udp_socket, (const char*)packet, 188, MSG_NOSIGNAL, (struct sockaddr*)&kodi_addr, sizeof(kodi_addr));
-}
-
-
-
-
-
-
-
-static void inject_annexb_timing_header(uint32_t pts_val) {
-    // Generate an in-band FFmpeg low-overhead alignment timing marker
-    // This tells Kodi's player core exactly when to display the upcoming frame
-    uint8_t timing_marker[12];
-    timing_marker[0] = 0x00; 
-    timing_marker[1] = 0x00; 
-    timing_marker[2] = 0x00; 
-    timing_marker[3] = 0x01; // Annex-B Prefix
-    timing_marker[4] = 0x09; // Access Unit Delimiter (AUD) NAL type
-    timing_marker[5] = 0xF0; // Primary pic type (I/P/B baseline safe)
-    
-    // Simple Big-Endian payload size representation trick for FFmpeg parsing hooks
-    timing_marker[6] = (pts_val >> 24) & 0xFF;
-    timing_marker[7] = (pts_val >> 16) & 0xFF;
-    timing_marker[8] = (pts_val >> 8) & 0xFF;
-    timing_marker[9] = pts_val & 0xFF;
-    timing_marker[10] = 0x00;
-    timing_marker[11] = 0x00;
-
-    sendto(udp_socket, (const char*)timing_marker, sizeof(timing_marker), MSG_NOSIGNAL, 
-           (struct sockaddr*)&kodi_addr, sizeof(kodi_addr));
-}
-
 
 
 // raw H264 (Annex B) frame from toxcore
