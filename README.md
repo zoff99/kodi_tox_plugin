@@ -1,10 +1,10 @@
 # Tox Kodi video
 
-<img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_001.png" width="40%">&nbsp;<img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_002.png" width="40%">
+<img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_001.png" width="40%">
 
 Tox Kodi video is a specialized Kodi video add-on that enables secure, peer-to-peer streaming of live video
 over the encrypted Tox protocol.
-It can receive decentralized, encrypted video calls and streams them directly on your TV through Kodi. 
+It receives decentralized, encrypted audio/video calls and plays them directly on your TV through Kodi.
 
 ## Build Status
 
@@ -14,27 +14,85 @@ It can receive decentralized, encrypted video calls and streams them directly on
 
 ### System Requirements
 - **Kodi on Linux x86_64** (desktop/server) or **Raspberry Pi ARM64**
-- The plugin only supports these specific architectures due to native library dependencies
+- The plugin only supports these two architectures, because it uses a native library
+- The Kodi add-on **InputStream FFmpeg Direct** (`inputstream.ffmpegdirect`) must be installed and enabled.<br>
+  It is not installed automatically. Some Linux distributions ship it as a separate package.
 
 ### Required Tox Client
-You need a Tox client that uses the H264-capable c-toxcore implementation.<br>
+You need a Tox client that uses the H264-capable c-toxcore implementation and sends **H.264** video
+(H.265 is not supported).<br>
 Recommended clients include:
 - **[TRIfA](https://github.com/zoff99/ToxAndroidRefImpl)**
 - **[TRIfA for Desktop](https://github.com/Zoxcore/trifa_material)**
 
 ### Installation Steps
 1. Install the [plugin.video.koditox.zip](https://github.com/zoff99/kodi_tox_plugin/releases) on your Kodi system
-2. Navigate to the addon and select **`Start Tox`** to initialize the Tox service
-3. Scan the displayed QR code using your Tox client to connect it to Kodi
+2. Open the add-on and select **`Start Tox`** to start the Tox service
+3. Scan the QR code (**`Show Hex QR`**) with your Tox client to add Kodi as a friend
 
-### Important Usage Note
-**You must start the video call on your Tox client first**, then select **`Watch Tox Video Stream`** with the correct FPS in Kodi.<br>
-The Kodi addon only receives video streams, it does not initiate calls.
+### Watching a Call
+1. **Start the video call on your Tox client first**
+2. Then select **`Watch Tox Video Stream`** in Kodi
 
-## Audio Streaming Status
-Audio streaming is currently working in Kodi Tox plugin.<br>
-But sometimes it is lips sync with video, and sometimes it is not.
-Needs further research to find the issue and fix it.
+Kodi only receives audio and video, it never starts a call itself.
+Only one call can be active at a time. Playback stops when the call ends.
+
+> **Note:** friend requests and calls are accepted automatically.
+> Only share your Tox ID / QR code with people you trust.
+
+## How it works
+
+```
+Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)--> Kodi
+```
+
+- The native library gets H.264 video and raw PCM audio from toxcore
+- The video is copied as it is, it is **not** re-encoded
+- The audio is encoded to AAC (48000 Hz stereo)
+- Both go into one MPEG-TS stream, made with the statically linked FFmpeg libraries
+
+| File | Content |
+|---|---|
+| `.localrun/koditox.c` | Tox service and toxcore callbacks |
+| `.localrun/koditox_stream.c` | MPEG-TS stream and audio/video timing |
+| `plugin.video.koditox/addon.py` | Kodi menu and playback |
+
+## Audio/Video Sync
+
+Audio and video are both placed using the record time of the sender, so they stay together
+even if one of them arrives late. The video is shown 500 ms after it arrives, to leave time for late audio.
+Missing audio is filled with silence.
+
+These settings are at the top of `.localrun/koditox_stream.c` (rebuild the library after a change):
+
+| Setting | Default | Change it when |
+|---|---|---|
+| `AUDIO_OFFSET_MS` | 0 | lips and voice do not match: a positive value plays the audio later |
+| `SHOW_DELAY_US` | 500000 | audio drops out: raise it. Too much delay: lower it, but keep it above `REANCHOR_US` (300000) |
+
+## Building the native library
+
+You need a Linux x86_64 machine with Docker and internet access.
+
+```bash
+# remove the leftovers of an earlier build, the scripts do not update old source checkouts
+rm -rf .localrun/src .localrun/inst
+./.localrun/compile_linux.sh    # for x86_64
+
+rm -rf .localrun/src .localrun/inst
+./.localrun/compile_raspi.sh    # for Raspberry Pi ARM64
+
+./pkg.sh                        # creates plugin.video.koditox.zip
+```
+
+The compile scripts copy the new library to `plugin.video.koditox/resources/lib/`.<br>
+The library needs a c-toxcore version that has `toxav_callback_video_receive_frame_h264_pts`
+(commit `9f4954b8` or newer).
+
+## Troubleshooting
+- The native library writes its log to `/tmp/koditox.log`. It is emptied each time you start watching,
+  unless `DEBUG_MODE = True` is set in `addon.py`
+- Messages from the Python part are in the normal Kodi log, look for `plugin.video.koditox`
 
 ## 🚀 Featured Applications
 
