@@ -18,9 +18,11 @@ docker run --rm dockcross/linux-arm64 > ./dockcross-linux-arm64; chmod +x ./dock
 $CC -shared -g -O3 -fPIC -D_FORTIFY_SOURCE=2 --param=ssp-buffer-size=1 -fstack-protector-all \
     -L./inst/lib/ \
     -I./ \
+    -I./inst/include/ \
     -fvisibility=hidden \
     -Wl,-Bsymbolic \
     koditox.c \
+    koditox_stream.c \
     -Wl,--whole-archive \
     ./inst/lib/libtoxcore.a \
     ./inst/lib/libtoxav.a \
