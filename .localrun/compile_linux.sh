@@ -26,6 +26,7 @@ $CC -shared -g -O3 -fPIC -D_FORTIFY_SOURCE=2 --param=ssp-buffer-size=1 -fstack-p
     -Wl,--whole-archive \
     ./inst/lib/libtoxcore.a \
     ./inst/lib/libtoxav.a \
+    ./inst/lib/libtoxencryptsave.a \
     ./inst/lib/libopus.a \
     ./inst/lib/libvpx.a \
     ./inst/lib/libx264.a \
