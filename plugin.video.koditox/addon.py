@@ -29,6 +29,12 @@ DEBUG_MODE = False
 current_caller = None
 last_caller = None
 
+# The native library sends one MPEG-TS stream (H264 + AAC) to this address.
+# The port must match KODI_STREAM_PORT in koditox.c
+TOX_STREAM_URL = "udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
+TOX_STREAM_FFMPEG_OPTIONS = ("-f mpegts -probesize 2000000 -analyzeduration 2000000 "
+                             "-fflags nobuffer+genpts -flags low_delay")
+
 
 def load_native_library():
 
@@ -130,43 +136,15 @@ def build_main_menu(handle, base_url, native_lib, profile_path):
     start_url = f"{base_url}?action=start"
     xbmcplugin.addDirectoryItem(handle, url=start_url, listitem=start_item, isFolder=False)
 
-    # List of frame rates to generate
-    fps_options = [30, 25, 20]
-
-    for fps in fps_options:
-        # 1. Create the item with dynamic labels
-        label_text = f"Watch Tox Video Stream - {fps} fps only"
-        video_item = xbmcgui.ListItem(label=label_text)
-
-        # 2. Set the metadata tags
-        video_tag = video_item.getVideoInfoTag()
-        video_tag.setTitle(f"Tox 1080p Live Stream ({fps} fps)")
-        video_tag.setGenres(["Live Communication"])
-        video_tag.setPlot(f"Connects directly to the raw 1080p hardware-accelerated video pipeline at {fps} fps.")
-        video_tag.setMediaType("video")
-
-        # 3. Configure playback properties
-        video_item.setProperty('IsPlayable', 'true')
-
-        # 4. Build the URL with two parameters
-        video_url = f"{base_url}?action=play_video&fps={fps}"
-
-        # 5. Add to the Kodi directory
-        xbmcplugin.addDirectoryItem(handle, url=video_url, listitem=video_item, isFolder=False)
-
-
-    # video only mode. without re-encoding video and accepts any resolution and any FPS
-    label_text = f"Watch Tox Video Stream - Video only - any fps"
-    video_item = xbmcgui.ListItem(label=label_text)
+    video_item = xbmcgui.ListItem(label="Watch Tox Video Stream")
     video_tag = video_item.getVideoInfoTag()
-    video_tag.setTitle(f"Tox 1080p Live Stream (Video only)")
+    video_tag.setTitle("Tox Live Stream")
     video_tag.setGenres(["Live Communication"])
-    video_tag.setPlot(f"Connects directly to the raw 1080p hardware-accelerated video pipeline. No Audio.")
+    video_tag.setPlot("Shows the video and audio of the incoming Tox call.")
     video_tag.setMediaType("video")
     video_item.setProperty('IsPlayable', 'true')
-    video_url = f"{base_url}?action=play_video&vonly=true"
+    video_url = f"{base_url}?action=play_video"
     xbmcplugin.addDirectoryItem(handle, url=video_url, listitem=video_item, isFolder=False)
-
 
     stop_item = xbmcgui.ListItem(label="Stop Tox")
     stop_url = f"{base_url}?action=stop"
@@ -567,83 +545,52 @@ def run_ffmpeg_multiplexer(fps_from_tox='30', vonly='false'):
 tox_monitor = None
 
 
-def play_video(handle, native_lib, fps='30', vonly='false'):
-    global ffmpeg_process, ffmpeg_audio_process, tox_monitor
-    list_item = xbmcgui.ListItem("Tox Video Call")
-    
+def truncate_native_log():
+    """Empties the native log file, so it does not grow forever."""
+    if DEBUG_MODE:
+        return
+
     try:
-        # --- NEW IMPLEMENTATION: Pure process termination by PID baseline ---
-        hard_kill_tracked_pids()
-        ffmpeg_process = None
-        ffmpeg_audio_process = None
-        # ---------------------------------------------------------------------
-
-        if ffmpeg_process is None:
-            if not run_ffmpeg_multiplexer(fps, vonly):
-                raise RuntimeError("FFmpeg engines failed to initialize loop ports.")
-            xbmc.sleep(800) 
-
-        if vonly=='true':
-            ff_opts = "-f mpegts -probesize 16384 -analyzeduration 100000 -fflags nobuffer+genpts+igndts -flags low_delay -an"
-            stream_url = (
-                f"udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
-                f"|ffmpegoptions={ff_opts}"
-            )
-            xbmc.log(f"[plugin.video.koditox] Connecting to isolated multi-source engine link: {stream_url}", xbmc.LOGINFO)
-
-            list_item.setPath(stream_url)
-            
-            video_tag = list_item.getVideoInfoTag()
-            video_tag.setTitle("Tox Live Stream")
-            video_tag.setMediaType("video")
-            
-            list_item.setProperty('IsPlayable', 'true')
-            list_item.setProperty('mimetype', 'video/mp2t') 
-            list_item.setProperty('isLive', 'true')
-            
-            list_item.setProperty('inputstream', 'inputstream.ffmpegdirect')
-            list_item.setProperty('inputstream.ffmpegdirect.stream_mode', 'default')
-            list_item.setProperty('inputstream.ffmpegdirect.is_realtime_stream', 'true')
-            list_item.setProperty('inputstream.ffmpegdirect.mimic_targetduration', '0')
-            list_item.setProperty('inputstream.ffmpegdirect.open_mode', 'ffmpeg')
-            
-            list_item.setProperty('inputstream.ffmpegdirect.has_audio', 'false')
-
-            list_item.setProperty('force_direct_rendering', 'true')
-            list_item.setProperty('realtime', 'true')
-
-        else:
-            ff_opts = "-f mpegts -probesize 2000000 -analyzeduration 2000000 -fflags nobuffer+genpts -flags low_delay"
-            stream_url = (
-                f"udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=1500000"
-                f"|ffmpegoptions={ff_opts}"
-            )
-            xbmc.log(f"[plugin.video.koditox] Connecting to isolated multi-source engine link: {stream_url}", xbmc.LOGINFO)
-
-            list_item.setPath(stream_url)
-            
-            video_tag = list_item.getVideoInfoTag()
-            video_tag.setTitle("Tox Live Stream")
-            video_tag.setMediaType("video")
-            
-            list_item.setProperty('IsPlayable', 'true')
-            list_item.setProperty('mimetype', 'video/mp2t') 
-            list_item.setProperty('isLive', 'true')
-            
-            list_item.setProperty('inputstream', 'inputstream.ffmpegdirect')
-            list_item.setProperty('inputstream.ffmpegdirect.stream_mode', 'default')
-            list_item.setProperty('inputstream.ffmpegdirect.is_realtime_stream', 'true')
-            list_item.setProperty('inputstream.ffmpegdirect.mimic_targetduration', '0')
-            list_item.setProperty('inputstream.ffmpegdirect.open_mode', 'ffmpeg')
-            
-            ## AUDIO ## list_item.setProperty('inputstream.ffmpegdirect.audio_sw_sync', 'true')
-            list_item.setProperty('inputstream.ffmpegdirect.has_audio', 'true')
-
-            list_item.setProperty('force_direct_rendering', 'true')
-            list_item.setProperty('realtime', 'true')
+        with open("/tmp/koditox.log", "w"):
+            pass
+    except OSError as e:
+        xbmc.log(f"[plugin.video.koditox] Could not truncate native log: {e}", xbmc.LOGDEBUG)
 
 
+def create_stream_list_item():
+    """Describes the live stream of the native library to Kodi."""
+    stream_url = f"{TOX_STREAM_URL}|ffmpegoptions={TOX_STREAM_FFMPEG_OPTIONS}"
+    xbmc.log(f"[plugin.video.koditox] Connecting to native stream: {stream_url}", xbmc.LOGINFO)
 
+    list_item = xbmcgui.ListItem("Tox Video Call")
+    list_item.setPath(stream_url)
+
+    video_tag = list_item.getVideoInfoTag()
+    video_tag.setTitle("Tox Live Stream")
+    video_tag.setMediaType("video")
+
+    list_item.setProperty('IsPlayable', 'true')
+    list_item.setProperty('mimetype', 'video/mp2t')
+    list_item.setProperty('isLive', 'true')
+
+    list_item.setProperty('inputstream', 'inputstream.ffmpegdirect')
+    list_item.setProperty('inputstream.ffmpegdirect.stream_mode', 'default')
+    list_item.setProperty('inputstream.ffmpegdirect.is_realtime_stream', 'true')
+    list_item.setProperty('inputstream.ffmpegdirect.mimic_targetduration', '0')
+    list_item.setProperty('inputstream.ffmpegdirect.open_mode', 'ffmpeg')
+    list_item.setProperty('inputstream.ffmpegdirect.has_audio', 'true')
+
+    list_item.setProperty('force_direct_rendering', 'true')
+    list_item.setProperty('realtime', 'true')
+    return list_item
+
+
+def play_video(handle, native_lib):
+    global tox_monitor
+
+    try:
+        truncate_native_log()
+        list_item = create_stream_list_item()
 
         # --- NEW CODE: Initialize the callback monitor & overlay UI ---
         if tox_monitor is not None:
@@ -664,12 +611,7 @@ def play_video(handle, native_lib, fps='30', vonly='false'):
 
 
         # --- NEW CODE: Actively monitor process lifecycles to detect remote hangups ---
-        while tox_monitor.is_running and not monitor.waitForAbort(1):
-            # Check the global execution processes
-            if ffmpeg_process is not None and ffmpeg_process.poll() is not None:
-                xbmc.log("[plugin.video.koditox] Video engine disconnected (Remote hangup). Breaking loop.", xbmc.LOGINFO)
-                break
-
+        while tox_monitor.is_running and tox_monitor.isPlaying() and not monitor.waitForAbort(1):
             xbmc.sleep(500)
 
         # If the remote side stopped the call, explicitly tell the player to stop before hitting finally
@@ -993,9 +935,7 @@ def run():
     elif action == 'stop':
         stop_tox(native_lib)
     elif action == 'play_video':
-        fps_value = params.get('fps', '30')
-        video_only_mode = params.get('vonly', 'false')
-        play_video(handle, native_lib, fps=fps_value, vonly=video_only_mode)
+        play_video(handle, native_lib)
     else:
         build_main_menu(handle, base_url, native_lib, profile_path)
 
