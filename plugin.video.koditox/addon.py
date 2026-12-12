@@ -10,6 +10,7 @@ import xbmcplugin
 import qrcode
 import time
 import platform
+import threading
 
 ## export ASAN_OPTIONS="halt_on_error=false,detect_leaks=0"
 ## export LD_LIBRARY_PATH=/storage/:$LD_LIBRARY_PATH
@@ -173,375 +174,6 @@ def stop_tox(native_lib):
     except Exception as e:
         xbmc.log(f"[plugin.video.koditox] Cleanup function failure: {str(e)}", xbmc.LOGERROR)
 
-
-
-
-
-
-
-
-
-
-import socket
-import threading
-import errno
-import time
-
-# Global control event to signal the proxy thread to stop
-stop_proxy_event = threading.Event()
-
-def run_audio_proxy_engine(c_input_port=28889, ffmpeg_output_port=28899):
-    """Intercepts active C stream frames and proxies them cleanly, featuring inbound packet proof logging."""
-    
-    stop_proxy_event.clear()
-
-    def proxy_worker():
-        try:
-            # 1. Open the listening port to capture your unmodified C code data
-            listen_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listen_sock.bind(('127.0.0.1', c_input_port))
-            listen_sock.settimeout(0.5) 
-            
-            # 2. Open the forwarding client socket headed down to FFmpeg
-            send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            
-            xbmc.log(f"[plugin.video.koditox-proxy] Proxy active. Listening for C data on {c_input_port} -> forwarding to {ffmpeg_output_port}", xbmc.LOGINFO)
-            
-            rejection_count = 0
-            inbound_packet_count = 0
-            total_bytes_received = 0
-            
-            # 3. LIVE TRANS-FORWARD LOOP
-            while not stop_proxy_event.is_set():
-                try:
-                    data, addr = listen_sock.recvfrom(65535)
-                    if data:
-                        # --- DATA PROOF LOGGING FEATURES ---
-                        inbound_packet_count += 1
-                        data_len = len(data)
-                        total_bytes_received += data_len
-                        
-                        # Throttled logging: Prints data metrics exactly once every 50 packets (~1 second intervals)
-                        #if inbound_packet_count % 50 == 0:
-                        #    xbmc.log(
-                        #        f"[plugin.video.koditox-proxy] DATA_PROOF SUCCESS: Packet #{inbound_packet_count} received from C code "
-                        #        f"at address {addr}. Frame Size: {data_len} bytes. Total Volume Recv: {total_bytes_received} bytes.",
-                        #        xbmc.LOGINFO
-                        #    )
-                        ## -----------------------------------
-
-                        try:
-                            send_sock.sendto(data, ('127.0.0.1', ffmpeg_output_port))
-                        except socket.error as e:
-                            rejection_count += 1
-                            err_name = errno.errorcode.get(e.errno, "UNKNOWN_ERROR")
-                            # Throttled rejection logging to prevent spam
-                            if rejection_count % 50 == 0 or rejection_count == 1:
-                                xbmc.log(
-                                    f"[plugin.video.koditox-proxy] Rejection #{rejection_count}: [{err_name} (Code {e.errno})] "
-                                    f"Port {ffmpeg_output_port} refused packet. FFmpeg is still initializing video stream...",
-                                    xbmc.LOGDEBUG
-                                )
-                except socket.timeout:
-                    continue
-                        
-            xbmc.log("[plugin.video.koditox-proxy] Proxy thread loop flag signaled stop.", xbmc.LOGINFO)
-            
-        except Exception as e:
-            xbmc.log(f"[plugin.video.koditox-proxy] Proxy critical error: {str(e)}", xbmc.LOGERROR)
-        finally:
-            listen_sock.close()
-            send_sock.close()
-            xbmc.log("[plugin.video.koditox-proxy] Proxy sockets closed cleanly. Thread destroyed.", xbmc.LOGINFO)
-
-    t = threading.Thread(target=proxy_worker)
-    t.daemon = True
-    t.start()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz
-# /storage/ffmpeg-7.0.2-arm64-static/ffmpeg
-
-
-
-
-import os
-import stat
-import subprocess
-import threading
-import xbmc
-import xbmcgui
-import xbmcplugin
-
-
-
-ffmpeg_process = None
-ffmpeg_audio_process = None
-
-def get_platform_binary_name():
-    """
-    Detects the precise hardware instruction set and operating system
-    to deliver the exact matched ffmpeg binary name.
-    """
-    if sys.platform.startswith('win'):
-        xbmc.log("[plugin.video.koditox] Detected Environment: Windows", xbmc.LOGINFO)
-        return "ffmpeg_win_x64.exe"
-    elif sys.platform.startswith('darwin'):
-        machine = platform.machine().lower()
-        if "arm" in machine or "aarch64" in machine:
-            xbmc.log("[plugin.video.koditox] Detected Environment: MacOS arm64", xbmc.LOGINFO)
-            return "ffmpeg_mac_arm64"
-        xbmc.log("[plugin.video.koditox] Detected Environment: MacOS x86_64", xbmc.LOGINFO)
-        return "ffmpeg_mac_x86_64"
-    elif sys.platform.startswith('linux'):
-        machine = platform.machine().lower()
-        
-        # Check for Raspberry Pi 64-bit / Android 64-bit ARM
-        if "aarch64" in machine or "arm64" in machine:
-            xbmc.log("[plugin.video.koditox] Detected Environment: Linux ARM 64-bit (Raspberry Pi)", xbmc.LOGINFO)
-            return "ffmpeg_linux_arm64"
-            
-        # Check for standard Intel/AMD Linux computers
-        elif "x86_64" in machine or "amd64" in machine:
-            xbmc.log("[plugin.video.koditox] Detected Environment: Linux Desktop/Server x86_64", xbmc.LOGINFO)
-            return "ffmpeg_linux_x86_64"
-            
-        # Fallback for older 32-bit Raspberry Pi setups
-        elif "arm" in machine:
-            xbmc.log("[plugin.video.koditox] Detected Environment: Linux ARM 32-bit (Legacy RPi)", xbmc.LOGINFO)
-            return "ffmpeg_linux_arm32"
-
-    return None
-
-def run_ffmpeg_multiplexer(fps_from_tox='30', vonly='false'):
-    global ffmpeg_process, ffmpeg_audio_process
-    
-    addon_dir = os.path.dirname(os.path.abspath(__file__))
-    binary_name = get_platform_binary_name()
-    
-    if not binary_name:
-        return False
-        
-    ffmpeg_bin = os.path.join(addon_dir, 'bin', binary_name)
-    
-    # Ensure execution permissions on Linux/RPi
-    if not sys.platform.startswith('win') and os.path.exists(ffmpeg_bin):
-        try:
-            st = os.stat(ffmpeg_bin)
-            os.chmod(ffmpeg_bin, st.st_mode | stat.S_IEXEC)
-        except:
-            pass
-
-    # Process Creation Flags across platforms to prevent hanging console windows or zombies
-    creation_flags = 0
-    if sys.platform.startswith('win'):
-        # CREATE_NO_WINDOW = 0x08000000 (Prevents command prompt popups)
-        creation_flags = 0x08000000
-
-
-
-## -recast_media ??
-## -isync input_index (input) ??
-
-# kodi-send --action="ActivateWindow(Videos, plugin://plugin.video.koditox/)"
-# kodi-send --action="RunPlugin(plugin://plugin.video.koditox/?action=start)"
-# kodi-send --action="RunPlugin(plugin://plugin.video.koditox/?action=play_video)"
-# kodi-send --action="RunPlugin(plugin://plugin.video.koditox/?action=stop)"
-
-
-    if DEBUG_MODE == False:
-        xbmc.log("[plugin.video.koditox] truncating native log file", xbmc.LOGINFO)
-        # Truncate the native log file to 0 bytes before starting the stream
-        try:
-            with open("/tmp/koditox.log", "w"):
-                pass
-        except IOError:
-            pass  # Fails silently if the file or directory does not exist
-
-
-    if vonly=='true':
-        video_cmd = [
-            ffmpeg_bin,
-        ]
-
-        if DEBUG_MODE:
-            xbmc.log("[plugin.video.koditox] setting debug mode ffmpeg flags", xbmc.LOGINFO)
-            video_cmd.extend([
-                "-v", "debug",
-                "-debug_ts",
-            ])
-        else:
-            # Optional: set a quieter log level when not debugging
-            video_cmd.extend([
-                "-v", "error",
-            ])
-
-        video_cmd.extend([
-            "-y",
-            "-re",
-            "-fflags", "nobuffer+genpts+igndts",
-            "-f", "h264", 
-            "-i", "udp://127.0.0.1:28888?listen=1&overrun_nonfatal=1&buffer_size=524288&reuse=1&timeout=500000",
-            "-map", "0:v", 
-            "-c:v", "copy",       
-            "-an",  # Keep audio entirely deactivated here to prevent the -22 graph crash
-            "-f", "mpegts",
-            "-mpegts_flags", "resend_headers",
-            "-metadata", "service_provider=Tox", "-metadata", "service_name=Live",     
-            "-fflags", "nobuffer+flush_packets", "-flush_packets", "1",
-            "udp://127.0.0.1:28890?pkt_size=1316&overrun_nonfatal=1"
-        ])
-    else:
-
-        video_cmd = [
-            ffmpeg_bin,
-            # Global Flags
-        ]
-
-        if DEBUG_MODE:
-            xbmc.log("[plugin.video.koditox] setting debug mode ffmpeg flags", xbmc.LOGINFO)
-            video_cmd.extend([
-                "-v", "debug",
-                "-debug_ts",
-            ])
-        else:
-            # Optional: set a quieter log level when not debugging
-            video_cmd.extend([
-                "-v", "error",
-            ])
-
-        video_cmd.extend([
-            "-y",
-            "-max_error_rate", "1.0",
-            "-fflags", "nobuffer+genpts",
-            "-ignore_unknown",
-            "-frame_drop_threshold", "9999999999",
-            "-reinit_filter", "0",                         # Tells the filter complex to survive dead inputs
-
-    ##        "-max_muxing_queue_size", "10000",
-
-            # Video Input Block (Input 0)
-            "-f", "h264",
-            "-fflags", "+genpts+igndts",
-            "-r", fps_from_tox,
-            "-discard", "nokey",
-    #        "-readrate_catchup", "5",
-    ###        "-readrate", "5",
-    ###        "-readrate_initial_burst", "100",
-            "-use_wallclock_as_timestamps", "1",
-            "-thread_queue_size", "16",
-            "-i", "udp://127.0.0.1:28888?listen=1&overrun_nonfatal=1&fifo_size=2000000&buffer_size=51231230&reuse=1&timeout=800000",
-
-            # Audio Input Block 1: Silence Baseline (Input 1) -> EXACT CONFIG COMPATIBLE
-            "-f", "lavfi",
-            "-thread_queue_size", "512",
-            # SWAPPED: sine filter replaced with anullsrc to provide a silent, continuous timeline driver
-            "-i", "anullsrc=sample_rate=48000,aformat=channel_layouts=stereo,arealtime",
-
-            # Audio Input Block 2: Real PCM Stream (Input 2)
-            "-f", "s16le", 
-            "-ar", "48000", 
-            "-ac", "2", 
-            "-probesize", "32",
-            "-analyzeduration", "0",
-            "-use_wallclock_as_timestamps", "1", 
-            "-thread_queue_size", "512",
-            "-i", "udp://127.0.0.1:28899?listen=1&overrun_nonfatal=1&buffer_size=1048576&reuse=1&timeout=10000",
-
-            # Maps
-            "-map", "0:v",
-            "-map", "[a]",
-
-            # Video Output Processing Configuration
-            "-c:v", "libx264",                    
-            "-preset", "ultrafast",               
-            "-tune", "zerolatency",               
-            "-g", fps_from_tox,
-            "-crf", "23",                         
-
-            # Audio Output Processing Configuration -> STRIPPED TIMESTAMP BREAKAGE
-            "-c:a", "aac",        
-            "-ac", "2",
-            "-filter_complex", (
-                "[2:a]asetpts=N,arealtime,aresample=async=1:min_hard_comp=0.010000[livepcm];"
-                "[1:a][livepcm]amix=inputs=2:duration=first:weights=1 1:dropout_transition=0:normalize=0[mixed];"
-                "[mixed]aresample=async=1:min_hard_comp=0.100000[a]"
-            ),
-
-            # Output Muxing Stream Engine
-            "-f", "mpegts",
-            "-muxdelay", "2.0",
-            "-mpegts_copyts", "0",
-            "-mpegts_flags", "resend_headers+initial_discontinuity",
-            "-metadata", "service_provider=Tox",
-            "-metadata", "service_name=Live",     
-            "-fflags", "nobuffer+flush_packets",
-            "-flush_packets", "1",
-            "udp://127.0.0.1:28890?pkt_size=1316&overrun_nonfatal=1"
-        ])
-
-    
-    try:
-        xbmc.log("[plugin.video.koditox] Spawning isolated dual-engine pipelines...", xbmc.LOGINFO)
-
-        if vonly=='false':
-            run_audio_proxy_engine(c_input_port=28889, ffmpeg_output_port=28899)
-
-        # Launch Video Node
-        ffmpeg_process = subprocess.Popen(
-            video_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.PIPE, close_fds=True, creationflags=creation_flags
-        )
-
-        # FIXED: Immediately drain stderr in a thread to prevent OS buffer deadlock
-        def log_ffmpeg_errors():
-            while ffmpeg_process:
-                line = ffmpeg_process.stderr.readline()
-                if not line:
-                    xbmc.log(f"[plugin.video.koditox-ffmpeg] exiting ffmpeg stderr logging loop", xbmc.LOGINFO)
-                    break
-                xbmc.log(f"[plugin.video.koditox-ffmpeg] {line.decode('utf-8', errors='ignore').strip()}", xbmc.LOGINFO)
-                    
-        diag_thread = threading.Thread(target=log_ffmpeg_errors, daemon=True)
-        diag_thread.start()
-        
-        
-        xbmc.sleep(800)
-        
-        if ffmpeg_process.poll() is not None:
-            return False
-
-        # --- NEW IMPLEMENTATION: Save PIDs to allow cross-thread absolute termination ---
-        save_engine_pids(ffmpeg_process.pid, None)
-        # ---------------------------------------------------------------------------------
-
-
-        return True
-        
-    except Exception as e:
-        xbmc.log(f"[plugin.video.koditox] Process spawn exception: {str(e)}", xbmc.LOGERROR)
-        return False
-
-
 tox_monitor = None
 
 
@@ -625,49 +257,11 @@ def play_video(handle, native_lib):
         xbmc.log(f"[plugin.video.koditox] Setup execution failure: {str(e)}", xbmc.LOGERROR)
 
     finally:
-        # =========================================================================
-        # CRITICAL FIX: The finally block ALWAYS runs when the stream stops,
-        # ensuring the OS kernel-level kill utility executes on the main thread.
-        # =========================================================================
-        xbmc.log("[plugin.video.koditox] Exiting main script context. Invoking mandatory engine purge.", xbmc.LOGINFO)
-        hard_kill_tracked_pids()
+        # the finally block always runs when the stream stops
+        xbmc.log("[plugin.video.koditox] Exiting main script context.", xbmc.LOGINFO)
         if tox_monitor:
             tox_monitor.cleanup()
             tox_monitor = None
-
-
-class ToxPlaybackMonitor(xbmc.Player):
-    def onPlayBackStopped(self):
-        xbmc.log("[plugin.video.koditox] Playback Stopped. Invoking hard-kill sequence.", xbmc.LOGINFO)
-        hard_kill_tracked_pids()
-
-    def onPlayBackEnded(self):
-        xbmc.log("[plugin.video.koditox] Playback Ended. Invoking hard-kill sequence.", xbmc.LOGINFO)
-        hard_kill_tracked_pids()
-
-
-
-
-
-
-import os
-import signal
-import xbmc
-import xbmcvfs
-
-def save_engine_pids(video_pid, audio_pid):
-    """Writes active FFmpeg PIDs to a temporary file in the addon profile path."""
-    profile_dir = xbmcvfs.translatePath("special://profile/addon_data/plugin.video.koditox")
-    if not os.path.exists(profile_dir):
-        os.makedirs(profile_dir)
-    pid_file = os.path.join(profile_dir, "ffmpeg_engines.pid")
-    try:
-        with open(pid_file, "w") as f:
-            f.write(f"{video_pid}")
-        # Added detailed logging showing the exact target file path
-        xbmc.log(f"[plugin.video.koditox] WRITING PIDs. Video: {video_pid}, Audio: {audio_pid} to target path: {pid_file}", xbmc.LOGINFO)
-    except Exception as e:
-        xbmc.log(f"[plugin.video.koditox] Failed to write PID file: {e}", xbmc.LOGERROR)
 
 
 def native_stop_call(native_lib):
@@ -680,56 +274,6 @@ def native_stop_call(native_lib):
     native_lib.stop_toxav_call.argtypes = []
     native_lib.stop_toxav_call.restype = None
     native_lib.stop_toxav_call()
-
-
-def hard_kill_tracked_pids():
-    """Reads the stored PIDs and issues a kernel-level SIGKILL directly to the OS layers."""
-    profile_dir = xbmcvfs.translatePath("special://profile/addon_data/plugin.video.koditox")
-    pid_file = os.path.join(profile_dir, "ffmpeg_engines.pid")
-
-    try:
-        stop_proxy_event.set()
-    except:
-        xbmc.log(f"[plugin.video.koditox] stopping audio proxy thread failed", xbmc.LOGINFO)
-
-    xbmc.log(f"[plugin.video.koditox] stopping python audio udp thread", xbmc.LOGINFO)
-    
-    # Added logging to trace exactly where the cleanup looks for the file
-    xbmc.log(f"[plugin.video.koditox] CHECKING for target PID file at path: {pid_file}", xbmc.LOGINFO)
-    
-    if not os.path.exists(pid_file):
-        xbmc.log(f"[plugin.video.koditox] TARGET FILE NOT FOUND at path: {pid_file}", xbmc.LOGINFO)
-        return
-
-    try:
-        with open(pid_file, "r") as f:
-            pids = f.read().strip().split(",")
-        
-        xbmc.log(f"[plugin.video.koditox] READ PIDs from file: {pids}", xbmc.LOGINFO)
-        
-        for pid_str in pids:
-            if pid_str.isdigit():
-                pid = int(pid_str)
-                try:
-                    # Execute direct kernel kill
-                    os.kill(pid, signal.SIGKILL)
-                    xbmc.log(f"[plugin.video.koditox] EXECUTED target kernel SIGKILL on PID: {pid}", xbmc.LOGINFO)
-                except OSError as os_err:
-                    xbmc.log(f"[plugin.video.koditox] KERNEL REJECTED kill for PID {pid}. Reason: {os_err}", xbmc.LOGINFO)
-                    
-        if os.path.exists(pid_file):
-            os.remove(pid_file)
-            xbmc.log(f"[plugin.video.koditox] CLEANED UP tracking state file from storage: {pid_file}", xbmc.LOGINFO)
-    except Exception as e:
-        xbmc.log(f"[plugin.video.koditox] Error executing hard-kill tracking routine: {e}", xbmc.LOGERROR)
-
-
-
-
-
-
-
-
 
 
 import xbmc
@@ -878,7 +422,6 @@ class ToxVideoMonitor(xbmc.Player):
                 if current_caller != last_caller:
                     if last_caller != None:
                         xbmc.log("[plugin.video.koditox] Caller changed, hangup call", xbmc.LOGINFO)
-                        hard_kill_tracked_pids()
                         self.cleanup()
                     last_caller = current_caller
                 xbmc.sleep(100)
@@ -886,13 +429,11 @@ class ToxVideoMonitor(xbmc.Player):
     def onPlayBackStopped(self):
         xbmc.log("[plugin.video.koditox] Stream playback stopped by user interaction.", xbmc.LOGINFO)
         native_stop_call(self.native_lib)
-        hard_kill_tracked_pids()
         self.cleanup()
 
     def onPlayBackEnded(self):
         xbmc.log("[plugin.video.koditox] Stream playback ended by remote stream closure.", xbmc.LOGINFO)
         native_stop_call(self.native_lib)
-        hard_kill_tracked_pids()
         self.cleanup()
 
     def cleanup(self):
