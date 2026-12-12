@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-DEFAULT_DOCKCROSS_IMAGE=dockcross/linux-x86_64-full:20260515-5fd14ac
+DEFAULT_DOCKCROSS_IMAGE=dockcross/linux-x86_64-full:20261117-2eda373
 
 #------------------------------------------------------------------------------
 # Helpers
@@ -268,10 +268,10 @@ exit $run_exit_code
 # This image is not intended to be run manually.
 #
 # To create a dockcross helper script for the
-# dockcross/linux-x86_64-full:20260515-5fd14ac image, run:
+# dockcross/linux-x86_64-full:20261117-2eda373 image, run:
 #
-# docker run --rm dockcross/linux-x86_64-full:20260515-5fd14ac > dockcross-linux-x86_64-full-20260515-5fd14ac
-# chmod +x dockcross-linux-x86_64-full-20260515-5fd14ac
+# docker run --rm dockcross/linux-x86_64-full:20261117-2eda373 > dockcross-linux-x86_64-full-20261117-2eda373
+# chmod +x dockcross-linux-x86_64-full-20261117-2eda373
 #
 # You may then wish to move the dockcross script to your PATH.
 #
