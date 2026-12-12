@@ -3,10 +3,12 @@
  *
  * Timing:
  *   All times are microseconds since the stream was opened.
- *   - video has no timestamp from toxcore, so we use the time it arrives.
- *     toxcore already releases frames at playback time.
- *   - audio has the record time of the sender. We use it to place the audio,
- *     and tie it to our own clock ("anchor").
+ *   - video and audio both carry the record time of the sender, taken from the
+ *     same clock. It decides when a frame is shown (pts), so lips and voice
+ *     stay together even if one of them arrives late.
+ *   - "anchor" ties the sender clock to our clock. Only video sets it.
+ *   - everything is shown SHOW_DELAY_US later, to have time for late data.
+ *   - the video dts is the time the frame arrived. It drives the stream clock.
  *   - missing audio is filled with silence, so Kodi never waits for audio.
  */
 
@@ -32,16 +34,20 @@
 // move the audio later (positive) or earlier (negative) to tune lip sync
 #define AUDIO_OFFSET_MS    0
 
+// frames are shown this long after the video arrived. Raise it if audio drops
+// out, lower it for less delay. Keep it larger than REANCHOR_US.
+#define SHOW_DELAY_US      500000
+// audio timestamps further away than this from our clock are not believed
+#define MAX_CLOCK_ERROR_US 3000000
+
 // sender clock and our clock differ by more than this: tie them together again
 #define REANCHOR_US        300000
 // gap in the audio larger than this is filled with silence
 #define AUDIO_GAP_US       100000
 // audio that is ahead of its place by more than this is dropped
-#define AUDIO_AHEAD_US     200000
-// no audio for this long while video arrives: add silence ...
+#define AUDIO_AHEAD_US     100000
+// no audio data for this long while video arrives: add silence
 #define SILENCE_AFTER_US   500000
-// ... up to this far behind the video, so real audio still fits in
-#define SILENCE_MARGIN_US  300000
 // never write more than this much silence at once, jump forward instead
 #define MAX_SILENCE_US     2000000
 
@@ -63,11 +69,13 @@ static AVFrame *g_audio_frame = NULL;
 static AVPacket *g_packet = NULL;
 
 static int64_t g_start_us = 0;        // our clock when the stream was opened
+static int64_t g_last_video_dts = -1; // in video stream time base
 static int64_t g_last_video_pts = -1; // in video stream time base
+static int64_t g_last_audio_us = 0;   // when audio data arrived last
 static int64_t g_audio_samples = 0;   // audio position, in samples
 static int g_frame_fill = 0;          // samples waiting in g_audio_frame
 static bool g_have_anchor = false;
-static int64_t g_anchor_us = 0;       // stream time = sender time + anchor
+static int64_t g_anchor_us = 0;       // arrival time = sender time + anchor
 
 
 long koditox_find_h264_nal(const uint8_t *data, size_t size, uint8_t nal_type)
@@ -268,7 +276,9 @@ static bool open_muxer(void)
     }
 
     g_start_us = av_gettime_relative();
+    g_last_video_dts = -1;
     g_last_video_pts = -1;
+    g_last_audio_us = 0;
     g_audio_samples = 0;
     g_frame_fill = 0;
     g_have_anchor = false;
@@ -375,6 +385,28 @@ void koditox_stream_reset(void)
     pthread_mutex_unlock(&g_lock);
 }
 
+// returns the time on our clock for a sender time, without SHOW_DELAY_US.
+// g_lock must be held
+static int64_t video_time_from_sender(uint64_t sender_pts_ms, int64_t now_us)
+{
+    if (sender_pts_ms == 0)
+    {
+        return now_us;
+    }
+
+    int64_t sender_us = (int64_t)sender_pts_ms * 1000;
+    int64_t error_us = sender_us + g_anchor_us - now_us;
+
+    // first frame, or the clocks moved apart: tie them together again
+    if (!g_have_anchor || error_us > REANCHOR_US || error_us < -REANCHOR_US)
+    {
+        g_anchor_us = now_us - sender_us;
+        g_have_anchor = true;
+    }
+
+    return sender_us + g_anchor_us;
+}
+
 // g_lock must be held
 static void write_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms)
 {
@@ -395,13 +427,24 @@ static void write_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms
     }
 
     int64_t now_us = stream_time_us();
-    int64_t pts = av_rescale_q(now_us, AV_TIME_BASE_Q, g_video_stream->time_base);
+    int64_t show_us = video_time_from_sender(sender_pts_ms, now_us) + SHOW_DELAY_US;
+    int64_t dts = av_rescale_q(now_us, AV_TIME_BASE_Q, g_video_stream->time_base);
+    int64_t pts = av_rescale_q(show_us, AV_TIME_BASE_Q, g_video_stream->time_base);
 
-    // timestamps must always go up
+    // timestamps must always go up, and a frame can not be shown before its dts
+    if (dts <= g_last_video_dts)
+    {
+        dts = g_last_video_dts + 1;
+    }
     if (pts <= g_last_video_pts)
     {
         pts = g_last_video_pts + 1;
     }
+    if (pts < dts)
+    {
+        pts = dts;
+    }
+    g_last_video_dts = dts;
     g_last_video_pts = pts;
 
     if (av_new_packet(g_packet, (int)size) < 0)
@@ -412,7 +455,7 @@ static void write_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms
     memcpy(g_packet->data, data, size);
     g_packet->stream_index = g_video_stream->index;
     g_packet->pts = pts;
-    g_packet->dts = pts; // toxcore senders use no B frames
+    g_packet->dts = dts; // toxcore senders use no B frames
 
     if (has_sps || has_idr)
     {
@@ -422,9 +465,11 @@ static void write_video(const uint8_t *data, size_t size, uint64_t sender_pts_ms
     write_packet(g_packet);
 
     // keep the audio track going if the sender sends no audio
-    if (now_us - samples_to_us(g_audio_samples) > SILENCE_AFTER_US)
+    if (now_us - g_last_audio_us > SILENCE_AFTER_US)
     {
-        add_silence_until(us_to_samples(now_us - SILENCE_MARGIN_US));
+        // only up to "now": real audio is shown later than that (now +
+        // SHOW_DELAY_US - its lateness), so it still lands at its own place
+        add_silence_until(us_to_samples(now_us));
     }
 }
 
@@ -453,21 +498,18 @@ static void write_audio(const int16_t *pcm, size_t sample_count, uint8_t channel
         return;
     }
 
-    if (sender_pts_ms > 0)
+    int64_t now_us = stream_time_us();
+    g_last_audio_us = now_us;
+
+    int64_t video_time_us = (int64_t)sender_pts_ms * 1000 + g_anchor_us;
+    bool pts_usable = sender_pts_ms > 0 && g_have_anchor
+                      && video_time_us - now_us < MAX_CLOCK_ERROR_US
+                      && now_us - video_time_us < MAX_CLOCK_ERROR_US;
+
+    // without a usable timestamp the audio is just appended
+    if (pts_usable)
     {
-        int64_t now_us = stream_time_us();
-        int64_t sender_us = (int64_t)sender_pts_ms * 1000;
-        int64_t wanted_us = sender_us + g_anchor_us;
-        int64_t error_us = wanted_us - now_us;
-
-        if (!g_have_anchor || error_us > REANCHOR_US || error_us < -REANCHOR_US)
-        {
-            g_anchor_us = now_us - sender_us;
-            g_have_anchor = true;
-            wanted_us = now_us;
-        }
-
-        wanted_us += AUDIO_OFFSET_MS * 1000;
+        int64_t wanted_us = video_time_us + SHOW_DELAY_US + AUDIO_OFFSET_MS * 1000;
 
         int64_t gap_us = wanted_us - samples_to_us(g_audio_samples);
 
