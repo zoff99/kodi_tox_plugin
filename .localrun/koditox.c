@@ -6,6 +6,8 @@
 #endif
 #include <tox/toxav.h>
 
+#include "koditox_stream.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -56,14 +58,14 @@ extern "C" {
 #define PIPE_WRITE(ptr, size, count, stream) fwrite(ptr, size, count, stream)
 #define DEFAULT_GLOBAL_VID_BITRATE_NORMAL_QUALITY 600
 #define DEFAULT_GLOBAL_AUD_BITRATE 32
+// Kodi reads the MPEG-TS stream from this UDP port on localhost
+#define KODI_STREAM_PORT 28890
 
 static SOCKET_TYPE udp_socket = INVALID_SOCKET;
 static struct sockaddr_in kodi_addr;
 static uint8_t ts_packet_counter = 0;
 static uint32_t frame_count = 0;
 static uint32_t c_pts_counter = 0;
-static SOCKET_TYPE udp_audio_socket = INVALID_SOCKET;
-static struct sockaddr_in kodi_audio_addr;
 
 
 static char g_profile_dir[MAX_PATH_LEN] = {0};
@@ -74,7 +76,6 @@ static const char *tox_name = "KodiTox";
 
 static FILE *video_pipe = NULL;
 volatile int is_streaming_active = 0;
-static uint32_t current_audio_bit_rate = 0;
 static uint32_t current_video_width = 0;
 static uint32_t current_video_height = 0;
 static int current_width = 0;
@@ -127,7 +128,7 @@ EXPORT const char* init(const char* profile_dir);
 
 
 
-static void write_log(const char *format, ...) {
+void write_log(const char *format, ...) {
     // Cross-platform safe path for file generation
     const char *log_path = "/tmp/koditox.log";
 #if defined(_WIN32) || defined(_WIN64)
@@ -419,6 +420,12 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
     current_width = 0;
     current_height = 0;
 
+    // start a new stream for the new call, but keep a running call untouched
+    if (get_current_caller() == -1)
+    {
+        koditox_stream_reset();
+    }
+
     if (try_start_call(friend_number))
     {
         write_log("t_toxav_call_cb: starting call ...");
@@ -647,79 +654,64 @@ static void parse_and_check_sps(const uint8_t *sps, size_t size) {
 
 
 
-void native_start_video_stream(const char* dummy_path) {
-    // === YOUR ORIGINAL VIDEO INITIALIZATION (UNTOUCHED) ===
-    if (udp_socket != INVALID_SOCKET) return;
+// called by the stream muxer with finished MPEG-TS data
+static void send_stream_to_kodi(const uint8_t *data, size_t size)
+{
+    if (udp_socket == INVALID_SOCKET)
+    {
+        return;
+    }
 
+    // nobody may be listening yet, so errors are ignored on purpose
+    sendto(udp_socket, (const char*)data, size, MSG_NOSIGNAL,
+           (struct sockaddr*)&kodi_addr, sizeof(kodi_addr));
+}
 
-    // FIX 1: Ignore SIGPIPE globally on Linux so broken pipes return an error code instead of crashing Kodi
-#ifndef _WIN32
-    // struct sigaction sa;
-    // sa.sa_handler = SIG_IGN;
-    // sigemptyset(&sa.sa_mask);
-    // sa.sa_flags = 0;
-    // sigaction(SIGPIPE, &sa, NULL);
-#else
+void native_start_video_stream(const char* dummy_path)
+{
+    if (udp_socket != INVALID_SOCKET)
+    {
+        return;
+    }
+
+#ifdef _WIN32
     WSADATA wsaData;
     WSAStartup(MAKEWORD(2, 2), &wsaData);
 #endif
 
     udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (udp_socket == INVALID_SOCKET) return;
+    if (udp_socket == INVALID_SOCKET)
+    {
+        write_log("[Koditox Native] ERROR: Failed to create socket");
+        return;
+    }
 
-    int low_latency_socket_buf = 2 * 1024 * 1024; // 64 * 1024;
-    setsockopt(udp_socket, SOL_SOCKET, SO_RCVBUF, (const char*)&low_latency_socket_buf, sizeof(low_latency_socket_buf));
-    setsockopt(udp_socket, SOL_SOCKET, SO_SNDBUF, (const char*)&low_latency_socket_buf, sizeof(low_latency_socket_buf));
+    int socket_buffer_size = 2 * 1024 * 1024;
+    setsockopt(udp_socket, SOL_SOCKET, SO_SNDBUF, (const char*)&socket_buffer_size, sizeof(socket_buffer_size));
 
     memset(&kodi_addr, 0, sizeof(kodi_addr));
     kodi_addr.sin_family = AF_INET;
-    kodi_addr.sin_port = htons(28888);
+    kodi_addr.sin_port = htons(KODI_STREAM_PORT);
     kodi_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-    ts_packet_counter = 0;
-    frame_count = 0;
-
-    // === NEW: INITIALIZE AUDIO SOCKET ON PORT 28889 ===
-    udp_audio_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (udp_audio_socket != INVALID_SOCKET) {
-        setsockopt(udp_audio_socket, SOL_SOCKET, SO_SNDBUF, (const char*)&low_latency_socket_buf, sizeof(low_latency_socket_buf));
-        
-        memset(&kodi_audio_addr, 0, sizeof(kodi_audio_addr));
-        kodi_audio_addr.sin_family = AF_INET;
-        kodi_audio_addr.sin_port = htons(28889); // Audio port
-        kodi_audio_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-        write_log("[Koditox Native] Socket initialized successfully on port 28889");
-    } else {
-        write_log("[Koditox Native] ERROR: Failed to create socket");
-    }
+    koditox_stream_start(send_stream_to_kodi);
 
     // Toggle execution flag ON
-    is_streaming_active = 1; 
+    is_streaming_active = 1;
 }
 
 
-void native_stop_video_stream(const char* dummy_path) {
-
-    // FIX 3: Turn off visibility instantly to freeze asynchronous callback operations
+void native_stop_video_stream(const char* dummy_path)
+{
     is_streaming_active = 0;
 
-    // Give any active, running sendto loops a microscopic window to exit their blocks safely
-    #ifndef _WIN32
-    usleep(10000); // 10ms delay sleep
-    #else
-    Sleep(10);
-    #endif
+    // this waits until no callback is using the stream anymore
+    koditox_stream_stop();
 
-    // Your original video cleanup
-    if (udp_socket != INVALID_SOCKET) {
+    if (udp_socket != INVALID_SOCKET)
+    {
         CLOSE_SOCKET(udp_socket);
         udp_socket = INVALID_SOCKET;
-    }
-    // Clean up audio socket
-    if (udp_audio_socket != INVALID_SOCKET) {
-        CLOSE_SOCKET(udp_audio_socket);
-        udp_audio_socket = INVALID_SOCKET;
     }
 #ifdef _WIN32
     WSACleanup();
@@ -782,84 +774,31 @@ static void inject_annexb_timing_header(uint32_t pts_val) {
 
 
 
-static void transmit_raw_socket_chunk(const uint8_t *data, size_t size) {
-    size_t written = 0;
-    while (written < size) {
-        size_t chunk = (size - written > 1300) ? 1300 : (size - written);
-        sendto(udp_socket, (const char*)&data[written], chunk, MSG_NOSIGNAL, 
-               (struct sockaddr*)&kodi_addr, sizeof(kodi_addr));
-        written += chunk;
-    }
-}
-
+// raw H264 (Annex B) frame from toxcore
 static void t_toxav_receive_video_frame_h264_cb(ToxAV *av, uint32_t friend_number,
-        const uint8_t *buf, const uint32_t buf_size, void *user_data) 
+        const uint8_t *buf, const uint32_t buf_size, void *user_data)
 {
-    //**// write_log("t_toxav_receive_video_frame_h264_cb:001");
     if (!is_streaming_active)
     {
         return;
     }
 
-    if (udp_socket == INVALID_SOCKET || buf == NULL || buf_size == 0) {
+    if (buf == NULL || buf_size == 0)
+    {
         return;
     }
 
-#if 1
-    // only scan incoming packets until we know the video resolution
+    // only scan incoming packets until we know the video resolution (for the OSD)
     if ((current_video_width == 0) && (current_video_height == 0))
     {
-        // Scan incoming frame chunks for inline NAL unit indicators
-        for (size_t i = 0; i < buf_size - 4; i++) {
-            if (buf[i] == 0x00 && buf[i+1] == 0x00) {
-                size_t start_code_len = 0;
-                if (buf[i+2] == 0x01) start_code_len = 3;
-                else if (buf[i+2] == 0x00 && buf[i+3] == 0x01) start_code_len = 4;
-
-                if (start_code_len > 0) {
-                    uint8_t nal_type = buf[i + start_code_len] & 0x1F;
-                    if (nal_type == 7) { // 7 = Sequence Parameter Set (SPS)
-                        // Safely isolate the SPS block data
-                        parse_and_check_sps(&buf[i + start_code_len], buf_size - (i + start_code_len));
-                        break;
-                    }
-                }
-            }
+        long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
+        if (sps >= 0)
+        {
+            parse_and_check_sps(&buf[sps], buf_size - (size_t)sps);
         }
     }
-#endif
 
-#if 0
-    // ==========================================
-    // INITIAL HANDSHAKE INJECTION (BURST ONLY)
-    // ==========================================
-    // Only inject if we haven't read a valid resolution parameter natively yet
-    if (frame_count < 60 && current_width == 0) {
-        if (frame_count % 10 == 0) {
-            static const uint8_t forced_sps[] = {
-                0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x28,       
-                0xDA, 0x01, 0xE0, 0x08, 0x9F, 0x96, 0x10, 0x00, 
-                0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x01, 
-                0x40, 0x46, 0x20, 0x01, 0x1C
-            };
-            static const uint8_t forced_pps[] = {
-                0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80        
-            };
-            transmit_raw_socket_chunk(forced_sps, sizeof(forced_sps));
-            transmit_raw_socket_chunk(forced_pps, sizeof(forced_pps));
-        }
-    }
-    frame_count++;
-
-    // Separator delimiter
-    static const uint8_t aud_marker[] = { 0x00, 0x00, 0x00, 0x01, 0x09, 0xF0 };
-    sendto(udp_socket, (const char*)aud_marker, sizeof(aud_marker), MSG_NOSIGNAL, 
-           (struct sockaddr*)&kodi_addr, sizeof(kodi_addr));
-
-#endif
-
-    // Send payload straight to loopback
-    transmit_raw_socket_chunk(buf, buf_size);
+    koditox_stream_video(buf, buf_size);
 }
 
 
@@ -890,9 +829,7 @@ static void t_toxav_receive_audio_frame_cb(ToxAV *av, uint32_t friend_number,
 
 
 
-static uint32_t logged_frames_count = 0;
-
-// === FIXED: AUDIO STREAMING CALLBACK WITH NATIVE MONO->STEREO UPMIXING ===
+// raw PCM audio from toxcore, pts is the record time of the sender in ms
 static void t_toxav_receive_audio_frame_pts_cb(ToxAV *av, uint32_t friend_number,
         int16_t const *pcm,
         size_t sample_count,
@@ -901,96 +838,12 @@ static void t_toxav_receive_audio_frame_pts_cb(ToxAV *av, uint32_t friend_number
         void *user_data,
         uint64_t pts)
 {
-    // write_log("[Koditox Native] ENTER t_toxav_receive_audio_frame_pts_cb ...");
-
     if (!is_streaming_active)
     {
-        // write_log("[Koditox Native] WARNING: is_streaming_active is false");
         return;
     }
 
-    if (current_audio_bit_rate != sampling_rate)
-    {
-        current_audio_bit_rate = sampling_rate;
-    }
-
-    if (udp_audio_socket == INVALID_SOCKET || pcm == NULL || sample_count == 0) {
-        write_log("[Koditox Native] WARNING: Callback ignored due to invalid socket, empty PCM pointer, or zero sample count");
-        return;
-    }
-
-    // Protect pipeline: Ignore non-48000Hz frames to prevent FFmpeg timeline collapse
-    if (sampling_rate != 48000) {
-        // write_log("[Koditox Native] WARNING: Discarded audio frame with incompatible sample rate: %d Hz (Expected 48000 Hz)", sampling_rate);
-        return; 
-    }
-
-    // Pointers for final data tracking
-    const uint8_t *send_data = (const uint8_t *)pcm;
-    size_t final_pcm_size = 0;
-
-    // Use a stack buffer for real-time mono-to-stereo conversion
-    // ToxAV audio frames are typically small (e.g., 960 or 1920 samples)
-    #define MONO_BUFFER_MAX_SAMPLES 4096
-    int16_t stereo_lookup_buffer[MONO_BUFFER_MAX_SAMPLES * 2];
-
-    if (channels == 1) {
-        // Safety bounds check
-        if (sample_count > MONO_BUFFER_MAX_SAMPLES) {
-            sample_count = MONO_BUFFER_MAX_SAMPLES;
-        }
-
-        // Duplicate the mono channel sample into left and right slots
-        for (size_t i = 0; i < sample_count; i++) {
-            stereo_lookup_buffer[i * 2]     = pcm[i]; // Left Channel
-            stereo_lookup_buffer[i * 2 + 1] = pcm[i]; // Right Channel
-        }
-
-        // Redirect stream targets to the upmixed stereo buffer
-        send_data = (const uint8_t *)stereo_lookup_buffer;
-        final_pcm_size = sample_count * 2 * sizeof(int16_t);
-    } 
-    else if (channels == 2) {
-        // Already stereo, pass directly through
-        final_pcm_size = sample_count * channels * sizeof(int16_t);
-    } 
-    else {
-        // Drop rare multi-channel layouts (e.g. 5.1 surrounding sound configurations)
-        // write_log("[Koditox Native] WARNING: Dropped unsupported multi-channel layout: %d channels", channels);
-        return;
-    }
-
-    // Chunk and stream the verified stereo PCM data directly to port 28889
-    size_t written = 0;
-    int transmission_error_detected = 0;
-
-    while (written < final_pcm_size) {
-        size_t chunk = (final_pcm_size - written > 1300) ? 1300 : (final_pcm_size - written);
-        
-        // Execute socket transmission operation
-        ssize_t bytes_sent = sendto(udp_audio_socket, (const char*)&send_data[written], chunk, MSG_NOSIGNAL, 
-                                    (struct sockaddr*)&kodi_audio_addr, sizeof(kodi_audio_addr));
-        
-        // --- INSTANT ERROR CHECKING ---
-        if (bytes_sent < 0) {
-            transmission_error_detected = errno;
-            write_log("[Koditox Native] ERROR: sendto failed chunk of size %zu bytes. OS Error Code: %d (%s)", 
-                      chunk, transmission_error_detected, strerror(transmission_error_detected));
-            break; // Stop chunk loop if socket pipeline is broken
-        }
-        
-        written += bytes_sent;
-    }
-
-    // --- THROTTLED DATA PROOF LOGGING ---
-    if (!transmission_error_detected && written == final_pcm_size) {
-        logged_frames_count++;
-        // Output confirmation exactly once every 50 processed frames (~1 second interval spacing)
-        if (logged_frames_count % 50 == 0) {
-            // write_log("[Koditox Native] SUCCESS: Dispatched frame #%u to port 28889. Volume: %zu bytes. Mode: %s", 
-            //          logged_frames_count, final_pcm_size, (channels == 1) ? "Mono->Stereo Upmix" : "Native Stereo");
-        }
-    }
+    koditox_stream_audio(pcm, sample_count, channels, sampling_rate, pts);
 }
 
 
