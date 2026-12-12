@@ -164,6 +164,8 @@ export LDFLAGS=" "
               --disable-bsfs \
               --disable-libxcb \
               --disable-libxcb-shm \
+              --enable-encoder=aac \
+              --enable-muxer=mpegts \
               --enable-parser=hevc \
               --enable-decoder=hevc \
               --enable-parser=h264 \
@@ -210,6 +212,8 @@ export LDFLAGS=" "
               --disable-bsfs \
               --disable-libxcb \
               --disable-libxcb-shm \
+              --enable-encoder=aac \
+              --enable-muxer=mpegts \
               --enable-parser=hevc \
               --enable-decoder=hevc \
               --enable-parser=h264 \
