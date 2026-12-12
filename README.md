@@ -16,7 +16,8 @@ It receives decentralized, encrypted audio/video calls and plays them directly o
 - **Kodi on Linux x86_64** (desktop/server) or **Raspberry Pi ARM64**
 - The plugin only supports these two architectures, because it uses a native library
 - The Kodi add-on **InputStream FFmpeg Direct** (`inputstream.ffmpegdirect`) must be installed and enabled.<br>
-  It is not installed automatically. Some Linux distributions ship it as a separate package.
+  Kodi installs it together with the plugin if it can. On some Linux distributions you have to
+  install it first, as a separate system package.
 
 ### Required Tox Client
 You need a Tox client that uses the H264-capable c-toxcore implementation and sends **H.264** video
