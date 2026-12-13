@@ -34,6 +34,13 @@ void koditox_stream_video(const uint8_t *data, size_t size, uint64_t sender_pts_
 void koditox_stream_audio(const int16_t *pcm, size_t sample_count, uint8_t channels,
                           uint32_t sampling_rate, uint64_t sender_pts_ms);
 
+// milliseconds of stream sent since it was opened, 0 if there is no stream
+int64_t koditox_stream_position_ms(void);
+
+// Kodi is behind: move the stream clock back by this much. Sound is dropped
+// and video is hurried until the new clock has caught up.
+void koditox_stream_skip(int milliseconds);
+
 // returns the position of the first NAL unit of this type (its header byte),
 // or -1 if the buffer has no such NAL unit
 long koditox_find_h264_nal(const uint8_t *data, size_t size, uint8_t nal_type);

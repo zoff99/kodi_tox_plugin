@@ -267,6 +267,18 @@ static bool try_start_call(uint32_t user_id)
     return success;
 }
 
+// used by addon.py to see how far Kodi is behind the stream
+EXPORT int64_t get_stream_position_ms(void)
+{
+    return koditox_stream_position_ms();
+}
+
+// used by addon.py when Kodi is too far behind
+EXPORT void skip_stream(int milliseconds)
+{
+    koditox_stream_skip(milliseconds);
+}
+
 EXPORT void stop_toxav_call() {
     write_log("stop_toxav_call: stopping an active toxav call ...");
 

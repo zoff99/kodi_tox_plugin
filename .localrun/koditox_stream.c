@@ -75,6 +75,7 @@ static int64_t g_last_audio_us = 0;   // when audio data arrived last
 static int64_t g_audio_samples = 0;   // audio position, in samples
 static int g_frame_fill = 0;          // samples waiting in g_audio_frame
 static bool g_have_anchor = false;
+static bool g_catching_up = false;    // true after a skip, until audio fits
 static int64_t g_anchor_us = 0;       // arrival time = sender time + anchor
 
 
@@ -282,6 +283,7 @@ static bool open_muxer(void)
     g_audio_samples = 0;
     g_frame_fill = 0;
     g_have_anchor = false;
+    g_catching_up = false;
 
     write_log("[stream] MPEG-TS stream opened");
     return true;
@@ -382,6 +384,38 @@ void koditox_stream_reset(void)
 {
     pthread_mutex_lock(&g_lock);
     close_muxer();
+    pthread_mutex_unlock(&g_lock);
+}
+
+int64_t koditox_stream_position_ms(void)
+{
+    int64_t position_ms = 0;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_muxer != NULL)
+    {
+        position_ms = stream_time_us() / 1000;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    return position_ms;
+}
+
+void koditox_stream_skip(int milliseconds)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_muxer != NULL && milliseconds > 0)
+    {
+        int64_t skip_us = (int64_t)milliseconds * 1000;
+
+        // our clock and the sender times both move back. until the old
+        // timestamps are reached again, write_audio() drops the sound and
+        // write_video() gives the frames almost the same time
+        g_start_us += skip_us;
+        g_anchor_us -= skip_us;
+        g_catching_up = true;
+        write_log("[stream] skipping %d ms to catch up", milliseconds);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -512,6 +546,17 @@ static void write_audio(const int16_t *pcm, size_t sample_count, uint8_t channel
         int64_t wanted_us = video_time_us + SHOW_DELAY_US + AUDIO_OFFSET_MS * 1000;
 
         int64_t gap_us = wanted_us - samples_to_us(g_audio_samples);
+
+        // after a skip, drop sound until it is exactly at its place again,
+        // otherwise it could stay up to AUDIO_AHEAD_US behind the video
+        if (g_catching_up)
+        {
+            if (gap_us < 0)
+            {
+                return;
+            }
+            g_catching_up = false;
+        }
 
         if (gap_us > AUDIO_GAP_US)
         {
