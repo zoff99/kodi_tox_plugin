@@ -76,6 +76,10 @@ static uint32_t current_video_height = 0;
 static int current_width = 0;
 static int current_height = 0;
 
+// format of the incoming audio (for the OSD), 0 while unknown
+static uint32_t current_audio_channels = 0;
+static uint32_t current_audio_rate = 0;
+
 static int64_t current_caller = -1;
 pthread_mutex_t caller_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -279,6 +283,13 @@ EXPORT void skip_stream(int milliseconds)
     koditox_stream_skip(milliseconds);
 }
 
+// used by addon.py to show the format of the incoming audio on the OSD
+EXPORT void get_audio_format(uint32_t *channels, uint32_t *sampling_rate)
+{
+    *channels = current_audio_channels;
+    *sampling_rate = current_audio_rate;
+}
+
 EXPORT void stop_toxav_call() {
     write_log("stop_toxav_call: stopping an active toxav call ...");
 
@@ -426,6 +437,8 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
     current_video_height = 0;
     current_width = 0;
     current_height = 0;
+    current_audio_channels = 0;
+    current_audio_rate = 0;
 
     // start a new stream for the new call, but keep a running call untouched
     if (get_current_caller() == -1)
@@ -793,6 +806,10 @@ static void t_toxav_receive_audio_frame_pts_cb(ToxAV *av, uint32_t friend_number
     {
         return;
     }
+
+    // remember the format for the OSD, it can change during a call
+    current_audio_channels = channels;
+    current_audio_rate = sampling_rate;
 
     koditox_stream_audio(pcm, sample_count, channels, sampling_rate, pts);
 }
