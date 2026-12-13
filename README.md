@@ -13,7 +13,7 @@ It receives decentralized, encrypted audio/video calls and plays them directly o
 | <img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_002.png" alt="Add-on menu with the Tox ID QR code"> | <img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_003.png" alt="KodiTox Video Engine in the Kodi add-on list"> |
 
 The lines in the top left corner of the video show frame rate, bitrate, resolution,
-connection type, caller name, network round trip time and buffered frames.<br>
+connection type, caller name, and network round trip time.<br>
 The screenshots were taken in Kodi with a test call that sends a drawn demo scene.
 
 ## Build Status

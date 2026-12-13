@@ -537,8 +537,7 @@ class ToxVideoMonitor(xbmc.Player):
                     status_text = f"{native_string}"
                     self.osd.update_line2(status_text)
 
-                    status_text = (f"RTT: {toxav_network_roundtrip_ms.value} ms "
-                                   f"BUF: {toxav_play_buffer_entries.value}")
+                    status_text = f"RTT: {toxav_network_roundtrip_ms.value} ms"
                     self.osd.update_line3(status_text)
 
             # Thread-safe breakable sleep pattern split into small intervals
