@@ -83,6 +83,26 @@ static uint32_t current_audio_rate = 0;
 static int64_t current_caller = -1;
 pthread_mutex_t caller_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// Python registers this function to learn when the remote side ends a call.
+// It is called from the toxav thread.
+typedef void (*koditox_call_ended_cb)(uint32_t friend_number);
+static koditox_call_ended_cb g_call_ended_cb = NULL;
+
+EXPORT void set_call_ended_callback(koditox_call_ended_cb callback)
+{
+    g_call_ended_cb = callback;
+}
+
+static void notify_call_ended(uint32_t friend_number)
+{
+    koditox_call_ended_cb callback = g_call_ended_cb;
+
+    if (callback != NULL)
+    {
+        callback(friend_number);
+    }
+}
+
 // Thread tracking variables
 static volatile bool g_loop_running = false;
 static volatile bool gav_loop_running = false;
@@ -470,11 +490,13 @@ static void t_toxav_call_state_cb(ToxAV *av, uint32_t friend_number, uint32_t st
         {
             write_log("t_toxav_call_state_cb: call state change fn: %d state: TOXAV_FRIEND_CALL_STATE_FINISHED", (int)friend_number);
             end_call();
+            notify_call_ended(friend_number);
         }
         else if (state & TOXAV_FRIEND_CALL_STATE_ERROR)
         {
             write_log("t_toxav_call_state_cb: call state change fn: %d state: TOXAV_FRIEND_CALL_STATE_ERROR", (int)friend_number);
             end_call();
+            notify_call_ended(friend_number);
         }
     }
 }
