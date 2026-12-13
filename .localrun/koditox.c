@@ -712,14 +712,12 @@ static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_n
         return;
     }
 
-    // only scan incoming packets until we know the video resolution (for the OSD)
-    if ((current_video_width == 0) && (current_video_height == 0))
+    // read the video resolution (for the OSD) from every SPS, because it can
+    // change during a call, for example when the sender rotates the phone
+    long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
+    if (sps >= 0)
     {
-        long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
-        if (sps >= 0)
-        {
-            parse_and_check_sps(&buf[sps], buf_size - (size_t)sps);
-        }
+        parse_and_check_sps(&buf[sps], buf_size - (size_t)sps);
     }
 
     koditox_stream_video(buf, buf_size, pts);
