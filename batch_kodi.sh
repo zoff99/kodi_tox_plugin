@@ -1,5 +1,6 @@
 #! /bin/bash
 systemctl stop kodi
+cd /storage/.kodi/addons/
 unzip -o ~/plugin.video.koditox.zip
 systemctl start kodi
 sleep 5
