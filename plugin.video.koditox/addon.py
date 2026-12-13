@@ -34,17 +34,11 @@ last_caller = None
 # The port must match KODI_STREAM_PORT in koditox.c
 TOX_STREAM_URL = "udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
 
-# Kodi plays a live stream late. When it is too far behind, the native library
-# drops sound and video. Do not aim below 1 second: Kodi then runs out of data
-# and stutters. The measured delay reads up to 0.5 seconds too high, so only
-# act above MAX_DELAY_SECONDS.
-MAX_DELAY_SECONDS = 1.8
-TARGET_DELAY_SECONDS = 1.0
-# drop at most this much at once, then wait before measuring again
-MAX_SKIP_SECONDS = 3.0
-SKIP_PAUSE_SECONDS = 5.0
-# stop trying after this many skips, so a slow device does not stutter forever
-MAX_SKIPS = 5
+# Kodi plays a live stream late. Shortly after playback has started, the native
+# library drops this much sound and video, once. 0 turns it off. Too high a
+# value only makes Kodi run out of data and pause briefly.
+STARTUP_SKIP_SECONDS = 1.5
+STARTUP_SKIP_WAIT_SECONDS = 3.0
 
 
 def load_native_library():
@@ -227,73 +221,6 @@ def create_stream_list_item():
     return list_item
 
 
-class StreamCatchUp:
-    """Measures how far Kodi is behind the stream and lets the library skip."""
-
-    def __init__(self, native_lib):
-        # create this right before playback starts
-        self.native_lib = native_lib
-        self.next_check = 0.0
-        self.skips = 0
-        self.available = True
-        # seconds Kodi is behind the stream, None while unknown
-        self.delay = None
-
-        try:
-            native_lib.get_stream_position_ms.argtypes = []
-            native_lib.get_stream_position_ms.restype = ctypes.c_int64
-            native_lib.skip_stream.argtypes = [ctypes.c_int]
-            native_lib.skip_stream.restype = None
-            self.start_ms = native_lib.get_stream_position_ms()
-        except AttributeError as e:
-            xbmc.log(f"[plugin.video.koditox] Library too old to catch up: {e}", xbmc.LOGWARNING)
-            self.available = False
-
-    def check(self, player):
-        """Call this regularly while the stream is playing."""
-        try:
-            self._skip_if_behind(player)
-        except Exception as e:
-            # catching up is optional, playback must go on without it
-            xbmc.log(f"[plugin.video.koditox] Could not catch up: {e}", xbmc.LOGERROR)
-            self.available = False
-
-    def _measure_delay(self, player):
-        """Returns how many seconds Kodi is behind, or None if unknown."""
-        if xbmc.getCondVisibility("Player.Paused"):
-            return None
-
-        try:
-            played_seconds = player.getTime()
-        except RuntimeError:
-            return None
-
-        # Kodi reports nothing useful while it is still starting
-        if played_seconds < 2.0:
-            return None
-
-        sent_ms = self.native_lib.get_stream_position_ms() - self.start_ms
-        return sent_ms / 1000.0 - played_seconds
-
-    def _skip_if_behind(self, player):
-        if not self.available:
-            return
-
-        self.delay = self._measure_delay(player)
-
-        if self.delay is None or self.skips >= MAX_SKIPS or time.monotonic() < self.next_check:
-            return
-
-        if self.delay <= MAX_DELAY_SECONDS:
-            return
-
-        skip = min(self.delay - TARGET_DELAY_SECONDS, MAX_SKIP_SECONDS)
-        xbmc.log(f"[plugin.video.koditox] {self.delay:.1f}s behind, skipping {skip:.1f}s", xbmc.LOGINFO)
-        self.native_lib.skip_stream(int(skip * 1000))
-        self.skips += 1
-        self.next_check = time.monotonic() + SKIP_PAUSE_SECONDS
-
-
 def play_video(handle, native_lib):
     global tox_monitor
 
@@ -307,8 +234,6 @@ def play_video(handle, native_lib):
         tox_monitor = ToxVideoMonitor(native_lib)
         # -------------------------------------------------------------
         
-        catch_up = StreamCatchUp(native_lib)
-        tox_monitor.catch_up = catch_up
         xbmcplugin.setResolvedUrl(handle, True, list_item)
 
         xbmc.log("[plugin.video.koditox] Stream resolved. Entering script-keepalive block.", xbmc.LOGINFO)
@@ -323,7 +248,7 @@ def play_video(handle, native_lib):
 
         # --- NEW CODE: Actively monitor process lifecycles to detect remote hangups ---
         while tox_monitor.is_running and tox_monitor.isPlaying() and not monitor.waitForAbort(1):
-            catch_up.check(tox_monitor)
+            tox_monitor.skip_startup_delay()
             xbmc.sleep(500)
 
         # If the remote side stopped the call, explicitly tell the player to stop before hitting finally
@@ -438,8 +363,9 @@ class ToxVideoMonitor(xbmc.Player):
         self.is_running = True
         self.osd = None
         self.poll_thread = None
-        # set by play_video(), used to show the lag
-        self.catch_up = None
+        # when the picture appeared, and whether we skipped already
+        self.av_started_at = None
+        self.startup_skip_done = False
         self.kodi_monitor = xbmc.Monitor()
         
         # Configure the ctypes function signature for the polling bridge
@@ -459,7 +385,30 @@ class ToxVideoMonitor(xbmc.Player):
         self.native_lib.get_current_caller.argtypes = []
         self.native_lib.get_current_caller.restype = ctypes.c_int64
 
+    def skip_startup_delay(self):
+        """Call this regularly. It skips only once per playback."""
+        if self.startup_skip_done or self.av_started_at is None:
+            return
+
+        if time.monotonic() - self.av_started_at < STARTUP_SKIP_WAIT_SECONDS:
+            return
+
+        self.startup_skip_done = True
+
+        if STARTUP_SKIP_SECONDS <= 0:
+            return
+
+        try:
+            self.native_lib.skip_stream.argtypes = [ctypes.c_int]
+            self.native_lib.skip_stream.restype = None
+            self.native_lib.skip_stream(int(STARTUP_SKIP_SECONDS * 1000))
+            xbmc.log(f"[plugin.video.koditox] Skipped {STARTUP_SKIP_SECONDS}s of startup delay", xbmc.LOGINFO)
+        except Exception as e:
+            # an older library has no skip_stream, playback must go on anyway
+            xbmc.log(f"[plugin.video.koditox] Could not skip: {e}", xbmc.LOGWARNING)
+
     def onAVStarted(self):
+        self.av_started_at = time.monotonic()
         xbmc.log("[plugin.video.koditox] Video active. Initializing OSD and starting polling loop.", xbmc.LOGINFO)
 
         xbmc.sleep(500)
@@ -514,11 +463,8 @@ class ToxVideoMonitor(xbmc.Player):
                     status_text = f"{native_string}"
                     self.osd.update_line2(status_text)
 
-                    lag_text = "-"
-                    if self.catch_up is not None and self.catch_up.delay is not None:
-                        lag_text = f"{self.catch_up.delay:.1f} s"
                     status_text = (f"RTT: {toxav_network_roundtrip_ms.value} ms "
-                                   f"BUF: {toxav_play_buffer_entries.value} LAG: {lag_text}")
+                                   f"BUF: {toxav_play_buffer_entries.value}")
                     self.osd.update_line3(status_text)
 
             # Thread-safe breakable sleep pattern split into small intervals
