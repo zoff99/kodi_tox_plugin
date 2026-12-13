@@ -236,6 +236,8 @@ class StreamCatchUp:
         self.next_check = 0.0
         self.skips = 0
         self.available = True
+        # seconds Kodi is behind the stream, None while unknown
+        self.delay = None
 
         try:
             native_lib.get_stream_position_ms.argtypes = []
@@ -256,30 +258,37 @@ class StreamCatchUp:
             xbmc.log(f"[plugin.video.koditox] Could not catch up: {e}", xbmc.LOGERROR)
             self.available = False
 
-    def _skip_if_behind(self, player):
-        if not self.available or self.skips >= MAX_SKIPS or time.monotonic() < self.next_check:
-            return
-
+    def _measure_delay(self, player):
+        """Returns how many seconds Kodi is behind, or None if unknown."""
         if xbmc.getCondVisibility("Player.Paused"):
-            return
+            return None
 
         try:
             played_seconds = player.getTime()
         except RuntimeError:
-            return
+            return None
 
         # Kodi reports nothing useful while it is still starting
         if played_seconds < 2.0:
-            return
+            return None
 
         sent_ms = self.native_lib.get_stream_position_ms() - self.start_ms
-        delay = sent_ms / 1000.0 - played_seconds
+        return sent_ms / 1000.0 - played_seconds
 
-        if delay <= MAX_DELAY_SECONDS:
+    def _skip_if_behind(self, player):
+        if not self.available:
             return
 
-        skip = min(delay - TARGET_DELAY_SECONDS, MAX_SKIP_SECONDS)
-        xbmc.log(f"[plugin.video.koditox] {delay:.1f}s behind, skipping {skip:.1f}s", xbmc.LOGINFO)
+        self.delay = self._measure_delay(player)
+
+        if self.delay is None or self.skips >= MAX_SKIPS or time.monotonic() < self.next_check:
+            return
+
+        if self.delay <= MAX_DELAY_SECONDS:
+            return
+
+        skip = min(self.delay - TARGET_DELAY_SECONDS, MAX_SKIP_SECONDS)
+        xbmc.log(f"[plugin.video.koditox] {self.delay:.1f}s behind, skipping {skip:.1f}s", xbmc.LOGINFO)
         self.native_lib.skip_stream(int(skip * 1000))
         self.skips += 1
         self.next_check = time.monotonic() + SKIP_PAUSE_SECONDS
@@ -299,6 +308,7 @@ def play_video(handle, native_lib):
         # -------------------------------------------------------------
         
         catch_up = StreamCatchUp(native_lib)
+        tox_monitor.catch_up = catch_up
         xbmcplugin.setResolvedUrl(handle, True, list_item)
 
         xbmc.log("[plugin.video.koditox] Stream resolved. Entering script-keepalive block.", xbmc.LOGINFO)
@@ -360,6 +370,7 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         # Coordinates (Slightly more padding to prevent text-clipping)
         x1, y1 = 15, 20  
         x2, y2 = 15, 35  
+        x3, y3 = 15, 50
         label_w = 600
         label_h = 20
         chosen_font = 'font10' 
@@ -391,6 +402,19 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         self.label_line2 = xbmcgui.ControlLabel(x2, y2, label_w, label_h, "", font=chosen_font, textColor=COLOR_WHITE)
         self.addControl(self.label_line2)
         
+        # --- LINE 3 GENERATION ---
+        self.shadows_line3 = [
+            xbmcgui.ControlLabel(x3-1, y3,   label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x3+1, y3,   label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x3,   y3-1, label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x3,   y3+1, label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK)
+        ]
+        for outline in self.shadows_line3:
+            self.addControl(outline)
+
+        self.label_line3 = xbmcgui.ControlLabel(x3, y3, label_w, label_h, "", font=chosen_font, textColor=COLOR_WHITE)
+        self.addControl(self.label_line3)
+
     def update_line1(self, text):
         for outline in self.shadows_line1:
             outline.setLabel(text)
@@ -401,6 +425,11 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
             outline.setLabel(text)
         self.label_line2.setLabel(text)
 
+    def update_line3(self, text):
+        for outline in self.shadows_line3:
+            outline.setLabel(text)
+        self.label_line3.setLabel(text)
+
 
 class ToxVideoMonitor(xbmc.Player):
     def __init__(self, native_lib):
@@ -409,6 +438,8 @@ class ToxVideoMonitor(xbmc.Player):
         self.is_running = True
         self.osd = None
         self.poll_thread = None
+        # set by play_video(), used to show the lag
+        self.catch_up = None
         self.kodi_monitor = xbmc.Monitor()
         
         # Configure the ctypes function signature for the polling bridge
@@ -480,9 +511,15 @@ class ToxVideoMonitor(xbmc.Player):
             if self.osd is not None:
                     status_text = f"FPS: {toxav_incoming_fps.value} BR: {toxav_decoder_bitrate.value} RES: {toxav_video_width.value}x{toxav_video_height.value}"
                     self.osd.update_line1(status_text)                        
-                    # status_text = f"RTT: {toxav_network_roundtrip_ms.value} BUF FRAMES: {toxav_play_buffer_entries.value}"
                     status_text = f"{native_string}"
                     self.osd.update_line2(status_text)
+
+                    lag_text = "-"
+                    if self.catch_up is not None and self.catch_up.delay is not None:
+                        lag_text = f"{self.catch_up.delay:.1f} s"
+                    status_text = (f"RTT: {toxav_network_roundtrip_ms.value} ms "
+                                   f"BUF: {toxav_play_buffer_entries.value} LAG: {lag_text}")
+                    self.osd.update_line3(status_text)
 
             # Thread-safe breakable sleep pattern split into small intervals
             for _ in range(10):
