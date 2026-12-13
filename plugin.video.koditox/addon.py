@@ -391,6 +391,21 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         self.label_line3.setLabel(text)
 
 
+def format_audio_text(channels, sampling_rate):
+    """Returns for example "Stereo 48 kHz", or "" while unknown."""
+    if channels == 0 or sampling_rate == 0:
+        return ""
+
+    if channels == 1:
+        layout = "Mono"
+    elif channels == 2:
+        layout = "Stereo"
+    else:
+        layout = f"{channels} channels"
+
+    return f"{layout} {sampling_rate / 1000:g} kHz"
+
+
 class ToxVideoMonitor(xbmc.Player):
     def __init__(self, native_lib):
         super().__init__()
@@ -406,6 +421,8 @@ class ToxVideoMonitor(xbmc.Player):
         self.restart_needed = False
         # true while we stop the playback ourselves, so the call stays alive
         self.stop_is_ours = False
+        # third OSD line as last shown, so it is only redrawn on a change
+        self.shown_line3 = None
         self.kodi_monitor = xbmc.Monitor()
         
         # Configure the ctypes function signature for the polling bridge
@@ -424,6 +441,17 @@ class ToxVideoMonitor(xbmc.Player):
 
         self.native_lib.get_current_caller.argtypes = []
         self.native_lib.get_current_caller.restype = ctypes.c_int64
+
+    def read_audio_text(self):
+        """Asks the native library for the format of the incoming audio."""
+        try:
+            channels = ctypes.c_uint32(0)
+            sampling_rate = ctypes.c_uint32(0)
+            self.native_lib.get_audio_format(ctypes.byref(channels), ctypes.byref(sampling_rate))
+            return format_audio_text(channels.value, sampling_rate.value)
+        except AttributeError:
+            # an older library can not tell
+            return ""
 
     def skip_startup_delay(self):
         """Call this regularly. It skips only once per playback."""
@@ -487,6 +515,7 @@ class ToxVideoMonitor(xbmc.Player):
             if self.osd is None:
                 self.osd = ToxOSDOverlay()
                 self.osd.show()
+                self.shown_line3 = None
 
             # Spawn the polling loop thread inside Python's safe territory
             if self.poll_thread is None or not self.poll_thread.is_alive():
@@ -537,8 +566,14 @@ class ToxVideoMonitor(xbmc.Player):
                     status_text = f"{native_string}"
                     self.osd.update_line2(status_text)
 
+                    # this loop runs about once per second
                     status_text = f"RTT: {toxav_network_roundtrip_ms.value} ms"
-                    self.osd.update_line3(status_text)
+                    audio_text = self.read_audio_text()
+                    if audio_text:
+                        status_text += f" AUDIO: {audio_text}"
+                    if status_text != self.shown_line3:
+                        self.shown_line3 = status_text
+                        self.osd.update_line3(status_text)
 
             # Thread-safe breakable sleep pattern split into small intervals
             for _ in range(10):
