@@ -366,6 +366,8 @@ class ToxVideoMonitor(xbmc.Player):
         # when the picture appeared, and whether we skipped already
         self.av_started_at = None
         self.startup_skip_done = False
+        # true while we stop the playback ourselves, so the call stays alive
+        self.stop_is_ours = False
         self.kodi_monitor = xbmc.Monitor()
         
         # Configure the ctypes function signature for the polling bridge
@@ -409,16 +411,22 @@ class ToxVideoMonitor(xbmc.Player):
 
     def onAVStarted(self):
         self.av_started_at = time.monotonic()
+        # every playback gets its own startup skip, also a restarted one
+        self.startup_skip_done = False
+        # from now on a stop comes from the user, not from our restart
+        self.stop_is_ours = False
         xbmc.log("[plugin.video.koditox] Video active. Initializing OSD and starting polling loop.", xbmc.LOGINFO)
 
         xbmc.sleep(500)
 
         try:
-            self.osd = ToxOSDOverlay()
-            self.osd.show()
-            
+            # after a restart the old overlay is still open, so keep using it
+            if self.osd is None:
+                self.osd = ToxOSDOverlay()
+                self.osd.show()
+
             # Spawn the polling loop thread inside Python's safe territory
-            if self.poll_thread is None:
+            if self.poll_thread is None or not self.poll_thread.is_alive():
                 self.poll_thread = threading.Thread(target=self._telemetry_poll_loop)
                 self.poll_thread.daemon = True
                 self.poll_thread.start()
@@ -480,11 +488,22 @@ class ToxVideoMonitor(xbmc.Player):
                 xbmc.sleep(100)
 
     def onPlayBackStopped(self):
+        if self.stop_is_ours:
+            # we stopped the stream ourselves to follow a new video size.
+            # the call goes on and the new playback uses this monitor again,
+            # so the overlay and the poll thread must stay.
+            xbmc.log("[plugin.video.koditox] Playback stopped for a restart.", xbmc.LOGINFO)
+            return
+
         xbmc.log("[plugin.video.koditox] Stream playback stopped by user interaction.", xbmc.LOGINFO)
         native_stop_call(self.native_lib)
         self.cleanup()
 
     def onPlayBackEnded(self):
+        if self.stop_is_ours:
+            # same as above, Kodi may report our restart as an ended stream
+            return
+
         xbmc.log("[plugin.video.koditox] Stream playback ended by remote stream closure.", xbmc.LOGINFO)
         native_stop_call(self.native_lib)
         self.cleanup()
