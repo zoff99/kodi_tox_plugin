@@ -1,10 +1,20 @@
 # Tox Kodi video
 
-<img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_001.png" width="40%">
+<img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_001.png" alt="A Tox video call playing in Kodi, with the call details on screen" width="80%">
 
 Tox Kodi video is a specialized Kodi video add-on that enables secure, peer-to-peer streaming of live video
 over the encrypted Tox protocol.
 It receives decentralized, encrypted audio/video calls and plays them directly on your TV through Kodi.
+
+## Screenshots
+
+| Add friend by QR code | Installed in Kodi |
+|---|---|
+| <img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_002.png" alt="Add-on menu with the Tox ID QR code"> | <img src="https://raw.githubusercontent.com/zoff99/kodi_tox_plugin/refs/heads/master/docs/koditox_screen_003.png" alt="KodiTox Video Engine in the Kodi add-on list"> |
+
+The lines in the top left corner of the video show frame rate, bitrate, resolution,
+connection type, caller name, network round trip time and buffered frames.<br>
+The screenshots were taken in Kodi with a test call that sends a drawn demo scene.
 
 ## Build Status
 
