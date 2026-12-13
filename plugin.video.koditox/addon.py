@@ -231,6 +231,29 @@ def create_stream_list_item():
     return list_item
 
 
+def wait_with_callbacks(event, timeout_seconds=None):
+    """Waits until the event is set, and lets Kodi call us meanwhile.
+
+    Kodi runs player callbacks like onAVStarted and onPlayBackStopped only
+    while the script is inside a Kodi call such as waitForAbort. A plain
+    event.wait() would block them all.
+    """
+    monitor = xbmc.Monitor()
+    waited = 0.0
+
+    while not event.is_set():
+        if timeout_seconds is not None and waited >= timeout_seconds:
+            break
+
+        if monitor.waitForAbort(0.2):
+            # Kodi is shutting down
+            break
+
+        waited += 0.2
+
+    return event.is_set()
+
+
 def play_video(handle, native_lib):
     global tox_monitor
 
@@ -249,11 +272,11 @@ def play_video(handle, native_lib):
         xbmc.log("[plugin.video.koditox] Stream resolved. Entering script-keepalive block.", xbmc.LOGINFO)
 
         # Keep the script alive until the call ends. The player callbacks and
-        # the native library set this event, so there is no polling.
-        if not tox_monitor.finished.wait(10) and not tox_monitor.isPlaying():
+        # the native library set this event.
+        if not wait_with_callbacks(tox_monitor.finished, 10) and not tox_monitor.isPlaying():
             xbmc.log("[plugin.video.koditox] Playback did not start within 10 seconds.", xbmc.LOGWARNING)
         else:
-            tox_monitor.finished.wait()
+            wait_with_callbacks(tox_monitor.finished)
 
         # A remote hangup wakes us, but Kodi may still show the last picture
         if tox_monitor.isPlayingVideo():
