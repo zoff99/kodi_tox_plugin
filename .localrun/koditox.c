@@ -499,12 +499,13 @@ static uint32_t read_bit(BitParser *p) {
     if (p->bit_idx == 8) {
         p->bit_idx = 0;
         p->byte_idx++;
-        // Skip H.264 emulation prevention bytes (0x000003) automatically
-        if (p->byte_idx + 2 < p->size && 
-            p->data[p->byte_idx] == 0x00 && 
-            p->data[p->byte_idx+1] == 0x00 && 
-            p->data[p->byte_idx+2] == 0x03) {
-            p->byte_idx += 1; // Skip the emulation byte jump
+        // in "00 00 03" the 03 is only there to avoid a start code, skip it
+        if (p->byte_idx >= 2 && p->byte_idx < p->size &&
+            p->data[p->byte_idx - 2] == 0x00 &&
+            p->data[p->byte_idx - 1] == 0x00 &&
+            p->data[p->byte_idx] == 0x03)
+        {
+            p->byte_idx++;
         }
     }
     return bit;
@@ -536,11 +537,14 @@ static void parse_and_check_sps(const uint8_t *sps, size_t size) {
     p.byte_idx++; // Skip constraint flags
     uint8_t level_idc = sps[p.byte_idx++];
     read_ue(&p);  // Skip sps_id
+
+    // 1 means 4:2:0, used when the profile does not say something else
+    uint32_t chroma_format_idc = 1;
     
     if (profile_idc == 100 || profile_idc == 110 || profile_idc == 122 || 
         profile_idc == 244 || profile_idc == 44 || profile_idc == 83 || 
         profile_idc == 86 || profile_idc == 118 || profile_idc == 128) {
-        uint32_t chroma_format_idc = read_ue(&p);
+        chroma_format_idc = read_ue(&p);
         if (chroma_format_idc == 3) {
             read_bit(&p); // separate_colour_plane_flag
         }
@@ -589,13 +593,38 @@ static void parse_and_check_sps(const uint8_t *sps, size_t size) {
     uint32_t frame_mbs_only_flag = read_bit(&p);
     
     if (!frame_mbs_only_flag) {
-        read_bit(&p); // field_pic_flag
+        read_bit(&p); // mb_adaptive_frame_field_flag
     }
-    read_bit(&p); // alloc_frame_cropping_flag
+    read_bit(&p); // direct_8x8_inference_flag
     
     // Convert Macroblocks to absolute Pixels
     int width = (pic_width_in_mbs_minus1 + 1) * 16;
     int height = (pic_height_in_map_units_minus1 + 1) * 16 * (2 - frame_mbs_only_flag);
+
+    // the picture is stored in blocks of 16 pixels, the SPS says how much
+    // to cut off, for example 1088 lines are cut down to 1080
+    if (read_bit(&p)) // frame_cropping_flag
+    {
+        int crop_left = (int)read_ue(&p);
+        int crop_right = (int)read_ue(&p);
+        int crop_top = (int)read_ue(&p);
+        int crop_bottom = (int)read_ue(&p);
+
+        // size of one crop step, depends on the colour format
+        int step_x = 1;
+        int step_y = 2 - (int)frame_mbs_only_flag;
+        if (chroma_format_idc == 1 || chroma_format_idc == 2)
+        {
+            step_x = 2;
+        }
+        if (chroma_format_idc == 1)
+        {
+            step_y = step_y * 2;
+        }
+
+        width -= (crop_left + crop_right) * step_x;
+        height -= (crop_top + crop_bottom) * step_y;
+    }
 
     if (width != current_video_width || height != current_video_height) {
         current_video_width = width;
