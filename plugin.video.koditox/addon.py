@@ -221,6 +221,34 @@ def create_stream_list_item():
     return list_item
 
 
+def wait_for_playback(tox_monitor):
+    """Waits up to 10 seconds until Kodi plays the stream."""
+    monitor = xbmc.Monitor()
+    waited = 0
+    while waited < 10 and not tox_monitor.isPlaying() and not monitor.waitForAbort(1):
+        waited += 1
+
+
+def restart_playback(list_item):
+    """Stops the stream and starts it again.
+
+    Kodi can not follow a picture size change in a live stream. It keeps the
+    video decoder that was made for the old size, so the screen stays black
+    and only the audio plays. A new playback makes Kodi read the stream again
+    and build a decoder for the new size.
+    """
+    try:
+        player = xbmc.Player()
+        player.stop()
+
+        # give Kodi time to close the old stream and its udp port
+        xbmc.sleep(500)
+
+        player.play(TOX_STREAM_URL, list_item)
+    except Exception as e:
+        xbmc.log(f"[plugin.video.koditox] Could not restart the playback: {e}", xbmc.LOGERROR)
+
+
 def play_video(handle, native_lib):
     global tox_monitor
 
@@ -233,22 +261,29 @@ def play_video(handle, native_lib):
             tox_monitor.cleanup()
         tox_monitor = ToxVideoMonitor(native_lib)
         # -------------------------------------------------------------
-        
+
         xbmcplugin.setResolvedUrl(handle, True, list_item)
 
         xbmc.log("[plugin.video.koditox] Stream resolved. Entering script-keepalive block.", xbmc.LOGINFO)
 
-        # Give Kodi up to 10 seconds to start playback, or break early if abort is requested
+        wait_for_playback(tox_monitor)
+
         monitor = xbmc.Monitor()
-        timeout = 0
-        while not tox_monitor.isPlaying() and not monitor.waitForAbort(1) and timeout < 10:
-            timeout += 1
 
 
 
         # --- NEW CODE: Actively monitor process lifecycles to detect remote hangups ---
         while tox_monitor.is_running and tox_monitor.isPlaying() and not monitor.waitForAbort(1):
             tox_monitor.skip_startup_delay()
+
+            if tox_monitor.restart_needed:
+                # the sender changed the picture size: play the stream again,
+                # so Kodi builds a new video decoder for it
+                tox_monitor.restart_needed = False
+                tox_monitor.stop_is_ours = True
+                restart_playback(list_item)
+                wait_for_playback(tox_monitor)
+
             xbmc.sleep(500)
 
         # If the remote side stopped the call, explicitly tell the player to stop before hitting finally
@@ -366,6 +401,9 @@ class ToxVideoMonitor(xbmc.Player):
         # when the picture appeared, and whether we skipped already
         self.av_started_at = None
         self.startup_skip_done = False
+        # the video size Kodi was started with, and whether it changed
+        self.video_size = None
+        self.restart_needed = False
         # true while we stop the playback ourselves, so the call stays alive
         self.stop_is_ours = False
         self.kodi_monitor = xbmc.Monitor()
@@ -408,6 +446,31 @@ class ToxVideoMonitor(xbmc.Player):
         except Exception as e:
             # an older library has no skip_stream, playback must go on anyway
             xbmc.log(f"[plugin.video.koditox] Could not skip: {e}", xbmc.LOGWARNING)
+
+    def check_video_size(self, width, height):
+        """Remembers the video size and asks for a restart when it changes.
+
+        The native library reads the size from every SPS it sends, so a
+        change means the sender turned the camera. Kodi can not follow
+        that, the playback has to be started again (see restart_playback).
+        """
+        if width == 0 or height == 0:
+            return
+
+        size = (width, height)
+
+        if self.video_size is None:
+            # the size the stream was started with
+            self.video_size = size
+            return
+
+        if size == self.video_size:
+            return
+
+        xbmc.log(f"[plugin.video.koditox] Video size changed to "
+                 f"{width}x{height}, restarting the playback", xbmc.LOGINFO)
+        self.video_size = size
+        self.restart_needed = True
 
     def onAVStarted(self):
         self.av_started_at = time.monotonic()
@@ -465,6 +528,9 @@ class ToxVideoMonitor(xbmc.Player):
             # If the C layer returned 1, update the visible text layout
             ## xbmc.log(f"[plugin.video.koditox] Polled new metrics", xbmc.LOGINFO)
             native_string = string_buffer.value.decode('utf-8', errors='ignore')
+
+            self.check_video_size(toxav_video_width.value, toxav_video_height.value)
+
             if self.osd is not None:
                     status_text = f"FPS: {toxav_incoming_fps.value} BR: {toxav_decoder_bitrate.value} RES: {toxav_video_width.value}x{toxav_video_height.value}"
                     self.osd.update_line1(status_text)                        
