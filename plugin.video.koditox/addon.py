@@ -229,7 +229,7 @@ def wait_for_playback(tox_monitor):
         waited += 1
 
 
-def restart_playback(list_item):
+def restart_playback(list_item, tox_monitor):
     """Stops the stream and starts it again.
 
     Kodi can not follow a picture size change in a live stream. It keeps the
@@ -237,6 +237,9 @@ def restart_playback(list_item):
     and only the audio plays. A new playback makes Kodi read the stream again
     and build a decoder for the new size.
     """
+    # while this is true, the stop callback belongs to the restart and
+    # must not end the call
+    tox_monitor.restarting = True
     try:
         player = xbmc.Player()
         player.stop()
@@ -247,6 +250,8 @@ def restart_playback(list_item):
         player.play(TOX_STREAM_URL, list_item)
     except Exception as e:
         xbmc.log(f"[plugin.video.koditox] Could not restart the playback: {e}", xbmc.LOGERROR)
+    finally:
+        tox_monitor.restarting = False
 
 
 def play_video(handle, native_lib):
@@ -280,8 +285,7 @@ def play_video(handle, native_lib):
                 # the sender changed the picture size: play the stream again,
                 # so Kodi builds a new video decoder for it
                 tox_monitor.restart_needed = False
-                tox_monitor.stop_is_ours = True
-                restart_playback(list_item)
+                restart_playback(list_item, tox_monitor)
                 wait_for_playback(tox_monitor)
 
             xbmc.sleep(500)
@@ -300,6 +304,9 @@ def play_video(handle, native_lib):
         # the finally block always runs when the stream stops
         xbmc.log("[plugin.video.koditox] Exiting main script context.", xbmc.LOGINFO)
         if tox_monitor:
+            # stopping the playback here also ends the toxav call, this is
+            # only a no-op when the remote side already ended it
+            native_stop_call(native_lib)
             tox_monitor.cleanup()
             tox_monitor = None
 
@@ -311,9 +318,12 @@ def native_stop_call(native_lib):
     current_caller = None
     last_caller = None
 
-    native_lib.stop_toxav_call.argtypes = []
-    native_lib.stop_toxav_call.restype = None
-    native_lib.stop_toxav_call()
+    try:
+        native_lib.stop_toxav_call.argtypes = []
+        native_lib.stop_toxav_call.restype = None
+        native_lib.stop_toxav_call()
+    except Exception as e:
+        xbmc.log(f"[plugin.video.koditox] Could not end the call: {e}", xbmc.LOGERROR)
 
 
 import xbmc
@@ -419,8 +429,8 @@ class ToxVideoMonitor(xbmc.Player):
         # the video size Kodi was started with, and whether it changed
         self.video_size = None
         self.restart_needed = False
-        # true while we stop the playback ourselves, so the call stays alive
-        self.stop_is_ours = False
+        # true while we stop and start the playback for a new video size
+        self.restarting = False
         # third OSD line as last shown, so it is only redrawn on a change
         self.shown_line3 = None
         self.kodi_monitor = xbmc.Monitor()
@@ -504,8 +514,6 @@ class ToxVideoMonitor(xbmc.Player):
         self.av_started_at = time.monotonic()
         # every playback gets its own startup skip, also a restarted one
         self.startup_skip_done = False
-        # from now on a stop comes from the user, not from our restart
-        self.stop_is_ours = False
         xbmc.log("[plugin.video.koditox] Video active. Initializing OSD and starting polling loop.", xbmc.LOGINFO)
 
         xbmc.sleep(500)
@@ -588,10 +596,9 @@ class ToxVideoMonitor(xbmc.Player):
                 xbmc.sleep(100)
 
     def onPlayBackStopped(self):
-        if self.stop_is_ours:
-            # we stopped the stream ourselves to follow a new video size.
-            # the call goes on and the new playback uses this monitor again,
-            # so the overlay and the poll thread must stay.
+        if self.restarting:
+            # we stopped the stream ourselves to follow a new video size,
+            # the call goes on and the new playback uses this monitor again
             xbmc.log("[plugin.video.koditox] Playback stopped for a restart.", xbmc.LOGINFO)
             return
 
@@ -600,8 +607,9 @@ class ToxVideoMonitor(xbmc.Player):
         self.cleanup()
 
     def onPlayBackEnded(self):
-        if self.stop_is_ours:
+        if self.restarting:
             # same as above, Kodi may report our restart as an ended stream
+            xbmc.log("[plugin.video.koditox] Playback ended for a restart.", xbmc.LOGINFO)
             return
 
         xbmc.log("[plugin.video.koditox] Stream playback ended by remote stream closure.", xbmc.LOGINFO)
