@@ -33,8 +33,6 @@ last_caller = None
 # The native library sends one MPEG-TS stream (H264 + AAC) to this address.
 # The port must match KODI_STREAM_PORT in koditox.c
 TOX_STREAM_URL = "udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
-TOX_STREAM_FFMPEG_OPTIONS = ("-f mpegts -probesize 2000000 -analyzeduration 2000000 "
-                             "-fflags nobuffer+genpts -flags low_delay")
 
 
 def load_native_library():
@@ -191,7 +189,7 @@ def truncate_native_log():
 
 def create_stream_list_item():
     """Describes the live stream of the native library to Kodi."""
-    stream_url = f"{TOX_STREAM_URL}|ffmpegoptions={TOX_STREAM_FFMPEG_OPTIONS}"
+    stream_url = TOX_STREAM_URL
     xbmc.log(f"[plugin.video.koditox] Connecting to native stream: {stream_url}", xbmc.LOGINFO)
 
     list_item = xbmcgui.ListItem("Tox Video Call")
