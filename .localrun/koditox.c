@@ -310,20 +310,35 @@ EXPORT void get_audio_format(uint32_t *channels, uint32_t *sampling_rate)
     *sampling_rate = current_audio_rate;
 }
 
-EXPORT void stop_toxav_call() {
+EXPORT void stop_toxav_call()
+{
     write_log("stop_toxav_call: stopping an active toxav call ...");
+
+    int64_t cur_caller = get_current_caller();
+    if (cur_caller == -1)
+    {
+        write_log("stop_toxav_call: there is no active call");
+        return;
+    }
 
     if (global_toxav != NULL)
     {
-        int64_t cur_caller = get_current_caller();
-        if (cur_caller != -1)
+        write_log("stop_toxav_call: hang up call with friend %d", (int)cur_caller);
+
+        TOXAV_ERR_CALL_CONTROL error = TOXAV_ERR_CALL_CONTROL_OK;
+        toxav_call_control(global_toxav, (uint32_t)cur_caller, TOXAV_CALL_CONTROL_CANCEL, &error);
+        if (error != TOXAV_ERR_CALL_CONTROL_OK)
         {
-            write_log("stop_toxav_call: hang up incoming call");
-            TOXAV_ERR_CALL_CONTROL error = 0;
-            toxav_call_control(global_toxav, (uint32_t)cur_caller, TOXAV_CALL_CONTROL_CANCEL, &error);
-            end_call();
+            write_log("stop_toxav_call: call control failed with error %d", (int)error);
         }
     }
+    else
+    {
+        write_log("stop_toxav_call: toxav is gone, only clearing the call state");
+    }
+
+    // forget the call even if cancelling failed, so it can not block new calls
+    end_call();
 }
 
 Tox *create_tox(const char* p_dir)
@@ -1151,6 +1166,10 @@ EXPORT int start_tox_service() {
 
 EXPORT int stop_tox_service() {
     write_log("stop_tox_service:001");
+
+    // end a running call first, so the remote side is not left alone
+    stop_toxav_call();
+
     if (!g_loop_running) {
         write_log("tox already stopped");
         return 0; 
