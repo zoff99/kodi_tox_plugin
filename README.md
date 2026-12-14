@@ -47,7 +47,18 @@ Recommended clients include:
 2. Then select **`Watch Tox Video Stream`** in Kodi
 
 Kodi only receives audio and video, it never starts a call itself.
-Only one call can be active at a time. Playback stops when the call ends.
+Playback stops when the last call ends.
+
+### Group Video
+Up to 4 friends can call at the same time, a 5th call is rejected.
+
+- With one caller, the video is passed to Kodi unchanged
+- With 2 to 4 callers, Kodi shows them in boxes of equal size, each picture keeps its shape
+- The group picture is 640x360 at 12 frames per second, to save CPU and bandwidth
+- The voices of all callers are mixed together
+
+Playback restarts shortly when the picture changes between one caller and a group.
+A new box can stay black for a few seconds, until the caller sends a key frame.
 
 > **Note:** friend requests and calls are accepted automatically.
 > Only share your Tox ID / QR code with people you trust.
@@ -59,7 +70,8 @@ Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)
 ```
 
 - The native library gets H.264 video and raw PCM audio from toxcore
-- The video is copied as it is, it is **not** re-encoded
+- With one caller the video is copied as it is, it is **not** re-encoded
+- With several callers the videos are decoded and encoded again as one picture
 - The audio is encoded to AAC (48000 Hz stereo)
 - Both go into one MPEG-TS stream, made with the statically linked FFmpeg libraries
 
@@ -67,6 +79,8 @@ Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)
 |---|---|
 | `.localrun/koditox.c` | Tox service and toxcore callbacks |
 | `.localrun/koditox_stream.c` | MPEG-TS stream and audio/video timing |
+| `.localrun/koditox_grid.c` | group picture for several callers |
+| `.localrun/koditox_mixer.c` | mixed audio for several callers |
 | `plugin.video.koditox/addon.py` | Kodi menu and playback |
 
 ## Audio/Video Sync
