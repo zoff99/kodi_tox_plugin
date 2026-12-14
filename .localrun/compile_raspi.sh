@@ -24,6 +24,7 @@ $CC -shared -g -O3 -fPIC -D_FORTIFY_SOURCE=2 --param=ssp-buffer-size=1 -fstack-p
     koditox.c \
     koditox_stream.c \
     koditox_grid.c \
+    koditox_mixer.c \
     -Wl,--whole-archive \
     ./inst/lib/libtoxcore.a \
     ./inst/lib/libtoxav.a \
