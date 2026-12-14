@@ -14,6 +14,7 @@ It receives decentralized, encrypted audio/video calls and plays them directly o
 
 The lines in the top left corner of the video show frame rate, bitrate, resolution,
 connection type, caller name, network round trip time and the format of the incoming audio.<br>
+On Linux (also Raspberry Pi) the first line ends with the CPU load of the whole system.<br>
 The screenshots were taken in Kodi with a test call that sends a drawn demo scene.
 
 ## Build Status
