@@ -7,6 +7,10 @@
 #include <tox/toxav.h>
 
 #include "koditox_stream.h"
+#include "koditox_grid.h"
+#include "koditox_mixer.h"
+
+#include <libavutil/time.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -80,8 +84,22 @@ static int current_height = 0;
 static uint32_t current_audio_channels = 0;
 static uint32_t current_audio_rate = 0;
 
-static int64_t current_caller = -1;
+// one entry for every running call, the place in the list is the "slot"
+typedef struct
+{
+    bool used;
+    uint32_t friend_number;
+    char name[32];
+} Caller;
+
+static Caller g_callers[KODITOX_MAX_CALLERS];
 pthread_mutex_t caller_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// true while the callers are shown together in one grid picture. with only one
+// caller his H264 goes to Kodi unchanged, which is better and needs no CPU
+static volatile bool g_grid_active = false;
+// held while a grid picture is written, or the grid is switched off
+static pthread_mutex_t g_grid_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Python registers this function to learn when the remote side ends a call.
 // It is called from the toxav thread.
@@ -110,6 +128,8 @@ static volatile bool gava_loop_running = false;
 static thread_t g_worker_thread;
 static thread_t gav_worker_thread;
 static thread_t gava_worker_thread;
+static volatile bool g_grid_loop_running = false;
+static thread_t g_grid_worker_thread;
 
 // Struct to represent a standard bootstrap node and TCP relay
 typedef struct NetworkNode {
@@ -259,36 +279,199 @@ static THREAD_RETURN toxava_worker_loop(void *arg) {
 }
 
 
-static void end_call(void)
+// caller_lock must be held. returns -1 if this friend has no call
+static int find_slot_locked(uint32_t friend_number)
 {
-    pthread_mutex_lock(&caller_lock);
-    current_caller = -1;
-    pthread_mutex_unlock(&caller_lock);
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        if (g_callers[slot].used && g_callers[slot].friend_number == friend_number)
+        {
+            return slot;
+        }
+    }
+    return -1;
 }
 
+static int find_slot(uint32_t friend_number)
+{
+    pthread_mutex_lock(&caller_lock);
+    int slot = find_slot_locked(friend_number);
+    pthread_mutex_unlock(&caller_lock);
+    return slot;
+}
+
+static int caller_count(void)
+{
+    int count = 0;
+
+    pthread_mutex_lock(&caller_lock);
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        if (g_callers[slot].used)
+        {
+            count++;
+        }
+    }
+    pthread_mutex_unlock(&caller_lock);
+    return count;
+}
+
+// returns the friend of one call, or -1 if there is none
 EXPORT int64_t get_current_caller(void)
 {
-    int64_t current;
+    int64_t current = -1;
+
     pthread_mutex_lock(&caller_lock);
-    current = current_caller;
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        if (g_callers[slot].used)
+        {
+            current = (int64_t)g_callers[slot].friend_number;
+            break;
+        }
+    }
     pthread_mutex_unlock(&caller_lock);
     return current;
 }
 
-static bool try_start_call(uint32_t user_id)
+// returns the slot of the new call, or -1 if all slots are taken
+static int add_caller(uint32_t friend_number, const char *name)
 {
-    bool success = false;
     pthread_mutex_lock(&caller_lock);
+    int slot = find_slot_locked(friend_number);
 
-    if (current_caller == -1) {
-        current_caller = (int64_t)user_id;
-        success = true;
-    } else {
-        success = false;
+    for (int i = 0; i < KODITOX_MAX_CALLERS && slot < 0; i++)
+    {
+        if (!g_callers[i].used)
+        {
+            slot = i;
+        }
     }
 
+    if (slot >= 0)
+    {
+        g_callers[slot].used = true;
+        g_callers[slot].friend_number = friend_number;
+        snprintf(g_callers[slot].name, sizeof(g_callers[slot].name), "%s", name);
+    }
     pthread_mutex_unlock(&caller_lock);
-    return success;
+
+    if (slot >= 0)
+    {
+        // the slot may still hold picture and sound of an earlier caller
+        koditox_grid_remove(slot);
+        koditox_mixer_remove(slot);
+    }
+    return slot;
+}
+
+static void leave_grid(void)
+{
+    pthread_mutex_lock(&g_grid_lock);
+    g_grid_active = false;
+    koditox_grid_close();
+    pthread_mutex_unlock(&g_grid_lock);
+}
+
+// returns how many calls are left, or -1 if this friend had no call
+static int remove_caller(uint32_t friend_number)
+{
+    pthread_mutex_lock(&caller_lock);
+    int slot = find_slot_locked(friend_number);
+    if (slot >= 0)
+    {
+        g_callers[slot].used = false;
+    }
+    pthread_mutex_unlock(&caller_lock);
+
+    if (slot < 0)
+    {
+        return -1;
+    }
+
+    koditox_grid_remove(slot);
+    koditox_mixer_remove(slot);
+
+    int left = caller_count();
+    if (left == 0)
+    {
+        leave_grid();
+    }
+    // with one caller left, the grid stays until his next key frame arrives
+    return left;
+}
+
+// writes the grid picture and the mixed sound into the stream
+static THREAD_RETURN grid_worker_loop(void *arg)
+{
+#if defined(__linux__) || defined(__ANDROID__)
+    pthread_setname_np(pthread_self(), "grid_it");
+#elif defined(__APPLE__)
+    pthread_setname_np("grid_it");
+#endif
+
+    // 20 ms of sound per step
+    const size_t audio_frames = KODITOX_MIX_RATE / 50;
+    static int16_t pcm[KODITOX_MIX_RATE / 50 * 2];
+    int64_t next_audio_us = 0;
+    int64_t next_video_us = 0;
+    bool was_active = false;
+
+    write_log("grid thread starting ...");
+    while (g_grid_loop_running)
+    {
+        pthread_mutex_lock(&g_grid_lock);
+        if (g_grid_active && is_streaming_active)
+        {
+            int64_t now_us = av_gettime_relative();
+
+            // start the clocks, also after a long stall
+            if (!was_active || now_us - next_audio_us > 500000)
+            {
+                next_audio_us = now_us;
+                next_video_us = now_us;
+            }
+            was_active = true;
+
+            while (now_us >= next_audio_us)
+            {
+                koditox_mixer_read(pcm, audio_frames);
+                // the sound waited in the mixer, so it is older than "now"
+                koditox_stream_audio(pcm, audio_frames, 2, KODITOX_MIX_RATE,
+                                     (uint64_t)(next_audio_us / 1000 - KODITOX_MIX_PREBUFFER_MS));
+                next_audio_us += 20000;
+            }
+
+            if (now_us >= next_video_us)
+            {
+                bool shown[KODITOX_MAX_CALLERS];
+
+                pthread_mutex_lock(&caller_lock);
+                for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+                {
+                    shown[slot] = g_callers[slot].used;
+                }
+                pthread_mutex_unlock(&caller_lock);
+
+                const uint8_t *h264 = NULL;
+                size_t size = koditox_grid_render(shown, &h264);
+                if (size > 0)
+                {
+                    koditox_stream_video(h264, size, (uint64_t)(now_us / 1000));
+                }
+                next_video_us += 1000000 / KODITOX_GRID_FPS;
+            }
+        }
+        else
+        {
+            was_active = false;
+        }
+        pthread_mutex_unlock(&g_grid_lock);
+
+        sleep_ms(5);
+    }
+    write_log("grid thread finished");
+    return 0;
 }
 
 // used by addon.py to see how far Kodi is behind the stream
@@ -306,39 +489,60 @@ EXPORT void skip_stream(int milliseconds)
 // used by addon.py to show the format of the incoming audio on the OSD
 EXPORT void get_audio_format(uint32_t *channels, uint32_t *sampling_rate)
 {
+    if (g_grid_active)
+    {
+        // the mixed sound of all callers
+        *channels = 2;
+        *sampling_rate = KODITOX_MIX_RATE;
+        return;
+    }
+
     *channels = current_audio_channels;
     *sampling_rate = current_audio_rate;
 }
 
+// ends all calls
 EXPORT void stop_toxav_call()
 {
     write_log("stop_toxav_call: stopping an active toxav call ...");
 
-    int64_t cur_caller = get_current_caller();
-    if (cur_caller == -1)
+    if (caller_count() == 0)
     {
         write_log("stop_toxav_call: there is no active call");
         return;
     }
 
-    if (global_toxav != NULL)
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
     {
-        write_log("stop_toxav_call: hang up call with friend %d", (int)cur_caller);
+        pthread_mutex_lock(&caller_lock);
+        bool used = g_callers[slot].used;
+        uint32_t friend_number = g_callers[slot].friend_number;
+        pthread_mutex_unlock(&caller_lock);
 
-        TOXAV_ERR_CALL_CONTROL error = TOXAV_ERR_CALL_CONTROL_OK;
-        toxav_call_control(global_toxav, (uint32_t)cur_caller, TOXAV_CALL_CONTROL_CANCEL, &error);
-        if (error != TOXAV_ERR_CALL_CONTROL_OK)
+        if (!used)
         {
-            write_log("stop_toxav_call: call control failed with error %d", (int)error);
+            continue;
         }
-    }
-    else
-    {
-        write_log("stop_toxav_call: toxav is gone, only clearing the call state");
-    }
 
-    // forget the call even if cancelling failed, so it can not block new calls
-    end_call();
+        if (global_toxav != NULL)
+        {
+            write_log("stop_toxav_call: hang up call with friend %d", (int)friend_number);
+
+            TOXAV_ERR_CALL_CONTROL error = TOXAV_ERR_CALL_CONTROL_OK;
+            toxav_call_control(global_toxav, friend_number, TOXAV_CALL_CONTROL_CANCEL, &error);
+            if (error != TOXAV_ERR_CALL_CONTROL_OK)
+            {
+                write_log("stop_toxav_call: call control failed with error %d", (int)error);
+            }
+        }
+        else
+        {
+            write_log("stop_toxav_call: toxav is gone, only clearing the call state");
+        }
+
+        // forget the call even if cancelling failed, so it can not block new calls
+        remove_caller(friend_number);
+    }
 }
 
 Tox *create_tox(const char* p_dir)
@@ -467,29 +671,49 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
 {
     write_log("t_toxav_call_cb: incoming call ...");
 
-    // reset known video resolution, so we scan incoming H264 packets again
-    current_video_width = 0;
-    current_video_height = 0;
-    current_width = 0;
-    current_height = 0;
-    current_audio_channels = 0;
-    current_audio_rate = 0;
-
-    // start a new stream for the new call, but keep a running call untouched
-    if (get_current_caller() == -1)
+    // start a new stream for the first call, but keep running calls untouched
+    if (caller_count() == 0)
     {
+        // reset known video resolution, so we scan incoming H264 packets again
+        current_video_width = 0;
+        current_video_height = 0;
+        current_width = 0;
+        current_height = 0;
+        current_audio_channels = 0;
+        current_audio_rate = 0;
+
         koditox_stream_reset();
     }
 
-    if (try_start_call(friend_number))
+    // the name is shown on the OSD
+    char name[TOX_MAX_NAME_LENGTH + 1] = "???";
+    Tox *tox = toxav_get_tox(av);
+    TOX_ERR_FRIEND_QUERY query_error;
+    size_t name_length = tox_friend_get_name_size(tox, friend_number, &query_error);
+    if (query_error == TOX_ERR_FRIEND_QUERY_OK && name_length > 0 && name_length <= TOX_MAX_NAME_LENGTH
+            && tox_friend_get_name(tox, friend_number, (uint8_t *)name, &query_error))
+    {
+        name[name_length] = '\0';
+    }
+
+    if (add_caller(friend_number, name) >= 0)
     {
         write_log("t_toxav_call_cb: starting call ...");
         TOXAV_ERR_ANSWER err;
         toxav_answer(av, friend_number, DEFAULT_GLOBAL_AUD_BITRATE, DEFAULT_GLOBAL_VID_BITRATE_NORMAL_QUALITY, &err);
+        if (err != TOXAV_ERR_ANSWER_OK)
+        {
+            write_log("t_toxav_call_cb: answering failed with error %d", (int)err);
+            remove_caller(friend_number);
+        }
+        else if (caller_count() > 1)
+        {
+            g_grid_active = true;
+        }
     }
     else
     {
-        write_log("t_toxav_call_cb: there is already an ongoing call, reject incoming call");
+        write_log("t_toxav_call_cb: all %d places are taken, reject incoming call", KODITOX_MAX_CALLERS);
         TOXAV_ERR_CALL_CONTROL error = 0;
         toxav_call_control(av, friend_number, TOXAV_CALL_CONTROL_CANCEL, &error);
     }
@@ -499,18 +723,12 @@ static void t_toxav_call_state_cb(ToxAV *av, uint32_t friend_number, uint32_t st
 {
     write_log("t_toxav_call_state_cb: call state change fn: %d state: %d", (int)friend_number, (int)state);
 
-    if (get_current_caller() == (int64_t)friend_number)
+    if (state & (TOXAV_FRIEND_CALL_STATE_FINISHED | TOXAV_FRIEND_CALL_STATE_ERROR))
     {
-        if (state & TOXAV_FRIEND_CALL_STATE_FINISHED)
+        // Kodi stops playing only when the last call has ended
+        if (remove_caller(friend_number) == 0)
         {
-            write_log("t_toxav_call_state_cb: call state change fn: %d state: TOXAV_FRIEND_CALL_STATE_FINISHED", (int)friend_number);
-            end_call();
-            notify_call_ended(friend_number);
-        }
-        else if (state & TOXAV_FRIEND_CALL_STATE_ERROR)
-        {
-            write_log("t_toxav_call_state_cb: call state change fn: %d state: TOXAV_FRIEND_CALL_STATE_ERROR", (int)friend_number);
-            end_call();
+            write_log("t_toxav_call_state_cb: the last call has ended");
             notify_call_ended(friend_number);
         }
     }
@@ -791,9 +1009,30 @@ static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_n
         return;
     }
 
+    int slot = find_slot(friend_number);
+    if (slot < 0)
+    {
+        return;
+    }
+
+    long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
+
+    if (g_grid_active)
+    {
+        // back to one caller: switch over at a key frame, it starts with an SPS
+        if (sps >= 0 && caller_count() == 1)
+        {
+            leave_grid();
+        }
+        else
+        {
+            koditox_grid_video(slot, buf, buf_size);
+            return;
+        }
+    }
+
     // read the video resolution (for the OSD) from every SPS, because it can
     // change during a call, for example when the sender rotates the phone
-    long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
     if (sps >= 0)
     {
         parse_and_check_sps(&buf[sps], buf_size - (size_t)sps);
@@ -841,6 +1080,18 @@ static void t_toxav_receive_audio_frame_pts_cb(ToxAV *av, uint32_t friend_number
 {
     if (!is_streaming_active)
     {
+        return;
+    }
+
+    int slot = find_slot(friend_number);
+    if (slot < 0)
+    {
+        return;
+    }
+
+    if (g_grid_active)
+    {
+        koditox_mixer_audio(slot, pcm, sample_count, channels, sampling_rate);
         return;
     }
 
@@ -1021,13 +1272,35 @@ EXPORT int get_latest_telemetry(uint32_t *out_friend,
     *out_friend = g_latest_telemetry.friend_number;
 
     *toxav_decoder_bitrate = g_latest_telemetry.toxav_decoder_bitrate;
-    *toxav_video_width = g_latest_telemetry.toxav_video_width;
-    *toxav_video_height = g_latest_telemetry.toxav_video_height;
+    // the size of the stream that Kodi gets, addon.py restarts on a change
+    *toxav_video_width = current_video_width;
+    *toxav_video_height = current_video_height;
     *toxav_network_roundtrip_ms = g_latest_telemetry.toxav_network_roundtrip_ms;
     *toxav_play_buffer_entries = g_latest_telemetry.toxav_play_buffer_entries;
     *toxav_incoming_fps = g_latest_telemetry.toxav_incoming_fps;
 
     strcpy(out_string, g_latest_telemetry.status_message);
+
+    if (g_grid_active)
+    {
+        *toxav_video_width = KODITOX_GRID_WIDTH;
+        *toxav_video_height = KODITOX_GRID_HEIGHT;
+        *toxav_incoming_fps = KODITOX_GRID_FPS;
+        *toxav_decoder_bitrate = KODITOX_GRID_KBIT;
+
+        // show the names of all callers, the caller of this buffer has 200 bytes
+        size_t used = (size_t)snprintf(out_string, 200, "CALLERS:");
+
+        pthread_mutex_lock(&caller_lock);
+        for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+        {
+            if (g_callers[slot].used && used < 200)
+            {
+                used += (size_t)snprintf(out_string + used, 200 - used, " %s", g_callers[slot].name);
+            }
+        }
+        pthread_mutex_unlock(&caller_lock);
+    }
 
     return 1; // Return 1 to signify new data is ready
 }
@@ -1160,6 +1433,24 @@ EXPORT int start_tox_service() {
 #endif
     write_log("started toxava thread");
 
+    g_grid_loop_running = true;
+
+#if defined(_WIN32) || defined(_WIN64)
+    g_grid_worker_thread = CreateThread(NULL, 0, grid_worker_loop, NULL, 0, NULL);
+    if (g_grid_worker_thread == NULL)
+    {
+        g_grid_loop_running = false;
+        return -1;
+    }
+#else
+    if (pthread_create(&g_grid_worker_thread, NULL, grid_worker_loop, NULL) != 0)
+    {
+        g_grid_loop_running = false;
+        return -1;
+    }
+#endif
+    write_log("started grid thread");
+
 
     return 1;
 }
@@ -1176,6 +1467,15 @@ EXPORT int stop_tox_service() {
     }
     
     write_log("trying to stop tox ...");
+
+    g_grid_loop_running = false;
+
+#if defined(_WIN32) || defined(_WIN64)
+    WaitForSingleObject(g_grid_worker_thread, INFINITE);
+    CloseHandle(g_grid_worker_thread);
+#else
+    pthread_join(g_grid_worker_thread, NULL);
+#endif
     
     native_stop_video_stream(get_stream_url());
     
