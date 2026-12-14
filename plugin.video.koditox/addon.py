@@ -37,6 +37,9 @@ TOX_STREAM_URL = "udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
 STARTUP_SKIP_SECONDS = 1.5
 STARTUP_SKIP_WAIT_SECONDS = 3.0
 
+# how often the CPU load on the OSD is measured (Linux only)
+CPU_INTERVAL_SECONDS = 2.0
+
 
 def load_native_library():
 
@@ -399,6 +402,72 @@ def format_audio_text(channels, sampling_rate):
     return f"{layout} {sampling_rate / 1000:g} kHz"
 
 
+def is_linux_system():
+    """True on a Raspberry Pi or another Linux system, but not on Android."""
+    # Android has a Linux kernel too, but apps may not read the CPU times
+    if xbmc.getCondVisibility("System.Platform.Android"):
+        return False
+
+    return platform.system() == "Linux"
+
+
+def read_cpu_times():
+    """Returns (busy, total) CPU time of all cores together, since boot."""
+    # the first line is the sum of all cores:
+    # cpu  user nice system idle iowait irq softirq steal ...
+    with open("/proc/stat", "r") as stat_file:
+        fields = stat_file.readline().split()
+
+    # the guest columns after "steal" are already part of "user" and "nice"
+    times = [int(value) for value in fields[1:9]]
+    total = sum(times)
+    # idle and iowait are the time where the CPU had nothing to do
+    idle = times[3] + times[4]
+    return total - idle, total
+
+
+class CpuMeter:
+    """Measures the CPU load of the whole system, for the OSD."""
+
+    def __init__(self):
+        self.enabled = is_linux_system()
+        self.last_times = None
+        self.next_read = 0.0
+        self.text = ""
+
+    def read_text(self):
+        """Returns for example "CPU: 23%", or "" while unknown.
+
+        Call this regularly. It measures only every CPU_INTERVAL_SECONDS
+        and returns the last value in between.
+        """
+        if not self.enabled or time.monotonic() < self.next_read:
+            return self.text
+
+        self.next_read = time.monotonic() + CPU_INTERVAL_SECONDS
+
+        try:
+            busy, total = read_cpu_times()
+
+            # the load is the difference between two readings
+            if self.last_times is not None:
+                busy_since = busy - self.last_times[0]
+                total_since = total - self.last_times[1]
+                if total_since > 0:
+                    percent = 100.0 * busy_since / total_since
+                    percent = min(max(percent, 0.0), 100.0)
+                    self.text = f"CPU: {percent:.0f}%"
+
+            self.last_times = (busy, total)
+        except Exception as e:
+            # playback and the rest of the OSD must go on without it
+            xbmc.log(f"[plugin.video.koditox] Could not read the CPU load: {e}", xbmc.LOGWARNING)
+            self.enabled = False
+            self.text = ""
+
+        return self.text
+
+
 class ToxVideoMonitor(xbmc.Player):
     def __init__(self, native_lib, list_item):
         super().__init__()
@@ -420,6 +489,8 @@ class ToxVideoMonitor(xbmc.Player):
         self.restarting = False
         # third OSD line as last shown, so it is only redrawn on a change
         self.shown_line3 = None
+        # CPU load shown at the end of the first OSD line
+        self.cpu_meter = CpuMeter()
         self.kodi_monitor = xbmc.Monitor()
         
         # Configure the ctypes function signature for the polling bridge
@@ -618,6 +689,9 @@ class ToxVideoMonitor(xbmc.Player):
             if self.osd is not None:
                 try:
                     status_text = f"FPS: {toxav_incoming_fps.value} BR: {toxav_decoder_bitrate.value} RES: {toxav_video_width.value}x{toxav_video_height.value}"
+                    cpu_text = self.cpu_meter.read_text()
+                    if cpu_text:
+                        status_text += f" {cpu_text}"
                     self.osd.update_line1(status_text)
                     status_text = f"{native_string}"
                     self.osd.update_line2(status_text)
