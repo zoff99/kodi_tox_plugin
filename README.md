@@ -24,7 +24,7 @@ The screenshots were taken in Kodi with a test call that sends a drawn demo scen
 
 ### System Requirements
 - **Kodi on Linux x86_64** (desktop/server) or **Raspberry Pi ARM64**
-- The plugin only supports these two architectures, because it uses a native library
+- The plugin only supports these specific architectures due to native library dependencies
 - The Kodi add-on **InputStream FFmpeg Direct** (`inputstream.ffmpegdirect`) must be installed and enabled.<br>
   Kodi installs it together with the plugin if it can. On some Linux distributions you have to
   install it first, as a separate system package.
@@ -33,6 +33,7 @@ The screenshots were taken in Kodi with a test call that sends a drawn demo scen
 You need a Tox client that uses the H264-capable c-toxcore implementation and sends **H.264** video
 (H.265 is not supported).<br>
 Recommended clients include:
+- **[TRIfAma](https://github.com/zoff99/trifa_ma)**
 - **[TRIfA](https://github.com/zoff99/ToxAndroidRefImpl)**
 - **[TRIfA for Desktop](https://github.com/Zoxcore/trifa_material)**
 
@@ -71,7 +72,7 @@ Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)
 ## Audio/Video Sync
 
 Audio and video are both placed using the record time of the sender, so they stay together
-even if one of them arrives late. The video is shown 500 ms after it arrives, to leave time for late audio.
+even if one of them arrives late.
 Missing audio is filled with silence.
 
 These settings are at the top of `.localrun/koditox_stream.c` (rebuild the library after a change):
