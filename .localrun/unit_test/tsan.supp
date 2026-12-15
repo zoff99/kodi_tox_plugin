@@ -1,0 +1,4 @@
+# Races that ThreadSanitizer reports and that are accepted for now.
+# There are none. If a race can not be fixed right away, add a line
+# "race:<function name>" with a comment that says what races with what, so
+# that "make tsan" keeps failing on every NEW race.
