@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 
 #include <tox/tox.h>
 #ifdef TOX_HAVE_TOXUTIL
@@ -587,7 +589,10 @@ Tox *create_tox(const char* p_dir)
         long fsize = ftell(f);
         fseek(f, 0, SEEK_SET);
         uint8_t *savedata = calloc(1, fsize);
-        size_t dummy = fread(savedata, fsize, 1, f);
+        if (fread(savedata, fsize, 1, f) != 1)
+        {
+            write_log("create_tox: could not read the savedata file");
+        }
         fclose(f);
         options.savedata_type = TOX_SAVEDATA_TYPE_TOX_SAVE;
         options.savedata_data = savedata;
@@ -671,7 +676,7 @@ EXPORT const char* init(const char* profile_dir) {
 void friend_request_cb(Tox *tox, const uint8_t *public_key, const uint8_t *message, size_t length, void *user_data)
 {
     write_log("new friend request");
-    uint32_t friendnum = tox_friend_add_norequest(tox, public_key, NULL);
+    tox_friend_add_norequest(tox, public_key, NULL);
     update_savedata_file(global_tox);
 }
 
@@ -830,7 +835,7 @@ static void parse_and_check_sps(const uint8_t *sps, size_t size) {
     
     uint8_t profile_idc = sps[p.byte_idx++];
     p.byte_idx++; // Skip constraint flags
-    uint8_t level_idc = sps[p.byte_idx++];
+    p.byte_idx++; // Skip level_idc
     read_ue(&p);  // Skip sps_id
 
     // 1 means 4:2:0, used when the profile does not say something else
@@ -1238,7 +1243,6 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
 
     TOX_ERR_FRIEND_QUERY error3;
     TOX_ERR_FRIEND_QUERY error4;
-    bool res_get_name = false;
     uint8_t *f_name = NULL;
     Tox *t = toxav_get_tox(av);
     size_t name_len = tox_friend_get_name_size(t, friend_number, &error3);
@@ -1255,11 +1259,11 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
 
         if (name_len > 0)
         {
-            f_name = calloc(1, name_len);
+            // one more byte, the name from toxcore has no 0 at the end
+            f_name = calloc(1, name_len + 1);
             if (f_name)
             {
-                res_get_name = tox_friend_get_name(t, friend_number, f_name, &error4);
-                if (error4 == TOX_ERR_FRIEND_QUERY_OK)
+                if (tox_friend_get_name(t, friend_number, f_name, &error4) && error4 == TOX_ERR_FRIEND_QUERY_OK)
                 {
                     snprintf(g_latest_telemetry.status_message, sizeof(g_latest_telemetry.status_message), 
                              "CON: %s CALLER: %s", tc_str, f_name);
