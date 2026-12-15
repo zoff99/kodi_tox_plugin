@@ -361,7 +361,12 @@ static int add_caller(uint32_t friend_number, const char *name)
     {
         g_callers[slot].used = true;
         g_callers[slot].friend_number = friend_number;
-        snprintf(g_callers[slot].name, sizeof(g_callers[slot].name), "%s", name);
+        // a name that is too long is cut off, the OSD has only little room
+        int written = snprintf(g_callers[slot].name, sizeof(g_callers[slot].name), "%s", name);
+        if (written < 0)
+        {
+            g_callers[slot].name[0] = '\0';
+        }
     }
     pthread_mutex_unlock(&caller_lock);
 
@@ -568,7 +573,12 @@ Tox *create_tox(const char* p_dir)
     options.proxy_type = TOX_PROXY_TYPE_NONE;
 
     char savedata_filename[MAX_PATH_LEN];
-    snprintf(savedata_filename, sizeof(savedata_filename), "%ssavedata.tox", g_profile_dir);
+    int path_length = snprintf(savedata_filename, sizeof(savedata_filename), "%ssavedata.tox", g_profile_dir);
+    if (path_length < 0 || (size_t)path_length >= sizeof(savedata_filename))
+    {
+        write_log("create_tox: the profile path is too long");
+        return NULL;
+    }
 
     FILE *f = fopen(savedata_filename, "rb");
     if (f)
@@ -608,9 +618,16 @@ void update_savedata_file(const Tox *tox)
     tox_get_savedata(tox, (uint8_t *)savedata);
 
     char savedata_filename[MAX_PATH_LEN];
-    snprintf(savedata_filename, sizeof(savedata_filename), "%ssavedata.tox", g_profile_dir);
     char savedata_tmp_filename[MAX_PATH_LEN];
-    snprintf(savedata_tmp_filename, sizeof(savedata_tmp_filename), "%ssavedata.tox.tmp", g_profile_dir);
+    int path_length = snprintf(savedata_filename, sizeof(savedata_filename), "%ssavedata.tox", g_profile_dir);
+    int tmp_length = snprintf(savedata_tmp_filename, sizeof(savedata_tmp_filename), "%ssavedata.tox.tmp", g_profile_dir);
+    if (path_length < 0 || (size_t)path_length >= sizeof(savedata_filename)
+            || tmp_length < 0 || (size_t)tmp_length >= sizeof(savedata_tmp_filename))
+    {
+        write_log("update_savedata_file: the profile path is too long");
+        free(savedata);
+        return;
+    }
 
     FILE *f = fopen(savedata_tmp_filename, "wb");
     if (f) {
