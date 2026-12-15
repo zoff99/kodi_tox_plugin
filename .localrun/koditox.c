@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -75,14 +76,16 @@ static char g_tox_id_hexstr[TOX_ADDRESS_SIZE * 2 + 1] = {0};
 static const char *tox_name = "KodiTox";
 
 volatile int is_streaming_active = 0;
-static uint32_t current_video_width = 0;
-static uint32_t current_video_height = 0;
-static int current_width = 0;
-static int current_height = 0;
+// the next 8 values are written by the toxav thread and read by Python and
+// other threads, so they are atomic
+static _Atomic uint32_t current_video_width = 0;
+static _Atomic uint32_t current_video_height = 0;
+static _Atomic int current_width = 0;
+static _Atomic int current_height = 0;
 
 // format of the incoming audio (for the OSD), 0 while unknown
-static uint32_t current_audio_channels = 0;
-static uint32_t current_audio_rate = 0;
+static _Atomic uint32_t current_audio_channels = 0;
+static _Atomic uint32_t current_audio_rate = 0;
 
 // one entry for every running call, the place in the list is the "slot"
 typedef struct
@@ -97,7 +100,7 @@ pthread_mutex_t caller_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // true while the callers are shown together in one grid picture. with only one
 // caller his H264 goes to Kodi unchanged, which is better and needs no CPU
-static volatile bool g_grid_active = false;
+static atomic_bool g_grid_active = false;
 // held while a grid picture is written, or the grid is switched off
 static pthread_mutex_t g_grid_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -128,7 +131,7 @@ static volatile bool gava_loop_running = false;
 static thread_t g_worker_thread;
 static thread_t gav_worker_thread;
 static thread_t gava_worker_thread;
-static volatile bool g_grid_loop_running = false;
+static atomic_bool g_grid_loop_running = false;
 static thread_t g_grid_worker_thread;
 
 // Struct to represent a standard bootstrap node and TCP relay
