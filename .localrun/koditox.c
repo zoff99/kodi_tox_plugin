@@ -789,7 +789,8 @@ static uint32_t read_ue(BitParser *p) {
     for (uint32_t i = 0; i < zero_bits; i++) {
         val = (val << 1) | read_bit(p);
     }
-    return ((1 << zero_bits) - 1) + val;
+    // 64 bit, because zero_bits can be 32 in damaged data
+    return (uint32_t)((((uint64_t)1 << zero_bits) - 1) + val);
 }
 
 // Parses raw SPS payload bits to calculate dimensions
