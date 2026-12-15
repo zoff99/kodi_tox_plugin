@@ -178,7 +178,13 @@ void write_log(const char *format, ...) {
     if (f) {
         // 1. Generate and write the timestamp anchor prefix
         time_t now = time(NULL);
+#if defined(_WIN32) || defined(_WIN64)
         struct tm *t = localtime(&now);
+#else
+        // localtime() shares one buffer between all threads
+        struct tm tm_buffer;
+        struct tm *t = localtime_r(&now, &tm_buffer);
+#endif
         char time_str[32];
         strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", t);
         fprintf(f, "[%s] ", time_str);
