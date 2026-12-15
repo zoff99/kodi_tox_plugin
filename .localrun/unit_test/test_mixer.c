@@ -184,5 +184,5 @@ int main(void)
     RUN_TEST(test_too_much_sound_is_dropped);
     RUN_TEST(test_removed_caller_is_silent);
     RUN_TEST(test_bad_input_is_ignored);
-    return test_summary();
+    return test_summary("test_mixer");
 }

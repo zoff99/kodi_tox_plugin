@@ -264,5 +264,5 @@ int main(void)
     RUN_TEST(test_skip_reset_and_stop);
 
     free(g_ts);
-    return test_summary();
+    return test_summary("test_stream");
 }

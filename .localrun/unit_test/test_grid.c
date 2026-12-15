@@ -254,5 +254,5 @@ int main(void)
     koditox_grid_close();
     avcodec_free_context(&g_decoder);
     av_frame_free(&g_picture);
-    return test_summary();
+    return test_summary("test_grid");
 }

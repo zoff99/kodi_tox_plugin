@@ -41,14 +41,37 @@ $(BUILD)/%: $$($$*_SRC) $(HEADERS) Makefile
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $($*_SRC) $(LDLIBS)
 
-# run all of them, and fail at the end if one of them failed
+# run all of them, then print a table and the total. Fails if a test failed
 test: all
-	@result=0; \
+	@totals=$$(mktemp); \
+	result=0; \
 	for test in $(TESTS); \
 	do \
 		echo "=== $$test ==="; \
-		./$(BUILD)/$$test || result=1; \
+		TEST_TOTALS_FILE=$$totals ./$(BUILD)/$$test || result=1; \
 	done; \
+	green=""; red=""; off=""; \
+	if [ -z "$$NO_COLOR" ] && { [ -n "$$FORCE_COLOR" ] || [ -t 1 ]; }; \
+	then \
+		green=$$(printf '\033[32m'); red=$$(printf '\033[31m'); off=$$(printf '\033[0m'); \
+	fi; \
+	echo; \
+	echo "================ SUMMARY ================"; \
+	awk -v green="$$green" -v red="$$red" -v off="$$off" ' \
+		$$1 == "FAILED" { failed_list = failed_list "  " $$2 ": " $$3 "\n"; next } \
+		{ \
+			color = ($$3 == 0) ? green : red; \
+			printf "%s%-14s %4d tests %4d passed %4d failed%s\n", color, $$1, $$2, $$2 - $$3, $$3, off; \
+			run += $$2; bad += $$3 \
+		} \
+		END { \
+			print "-----------------------------------------"; \
+			color = (bad == 0) ? green : red; \
+			printf "%s%-14s %4d tests %4d passed %4d failed%s\n", color, "TOTAL", run, run - bad, bad, off; \
+			if (bad == 0) { printf "%sALL TESTS PASSED%s\n", green, off } \
+			else { printf "%sTESTS FAILED:%s\n%s", red, off, failed_list } \
+		}' $$totals; \
+	rm -f $$totals; \
 	exit $$result
 
 asan:

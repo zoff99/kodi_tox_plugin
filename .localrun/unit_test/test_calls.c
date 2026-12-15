@@ -407,5 +407,5 @@ int main(void)
     RUN_TEST(test_back_to_one_caller_leaves_the_grid_at_an_sps);
     RUN_TEST(test_stop_hangs_up_all_calls);
     RUN_TEST(test_threads_at_the_same_time);
-    return test_summary();
+    return test_summary("test_calls");
 }
