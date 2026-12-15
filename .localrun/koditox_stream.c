@@ -50,6 +50,9 @@
 #define SILENCE_AFTER_US   500000
 // never write more than this much silence at once, jump forward instead
 #define MAX_SILENCE_US     2000000
+// a sender time larger than this is garbage and is not used (it would overflow
+// when it is converted to microseconds)
+#define MAX_SENDER_PTS_MS  (1ULL << 50)
 
 // ------------- H264 NAL unit types -------------
 
@@ -423,7 +426,7 @@ void koditox_stream_skip(int milliseconds)
 // g_lock must be held
 static int64_t video_time_from_sender(uint64_t sender_pts_ms, int64_t now_us)
 {
-    if (sender_pts_ms == 0)
+    if (sender_pts_ms == 0 || sender_pts_ms > MAX_SENDER_PTS_MS)
     {
         return now_us;
     }
@@ -535,8 +538,9 @@ static void write_audio(const int16_t *pcm, size_t sample_count, uint8_t channel
     int64_t now_us = stream_time_us();
     g_last_audio_us = now_us;
 
-    int64_t video_time_us = (int64_t)sender_pts_ms * 1000 + g_anchor_us;
-    bool pts_usable = sender_pts_ms > 0 && g_have_anchor
+    bool pts_in_range = sender_pts_ms > 0 && sender_pts_ms <= MAX_SENDER_PTS_MS;
+    int64_t video_time_us = pts_in_range ? (int64_t)sender_pts_ms * 1000 + g_anchor_us : 0;
+    bool pts_usable = pts_in_range && g_have_anchor
                       && video_time_us - now_us < MAX_CLOCK_ERROR_US
                       && now_us - video_time_us < MAX_CLOCK_ERROR_US;
 
