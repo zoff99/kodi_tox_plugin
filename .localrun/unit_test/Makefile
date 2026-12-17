@@ -32,6 +32,9 @@ test_calls_SRC := test_calls.c h264_helper.c fake_tox.c ../koditox_grid.c \
 
 HEADERS := $(wildcard *.h ../*.h)
 
+# test_calls.c includes koditox.c, so it must be built again when that changes
+$(BUILD)/test_calls: ../koditox.c
+
 .PHONY: all test asan tsan clean
 
 all: $(addprefix $(BUILD)/,$(TESTS))
