@@ -31,11 +31,25 @@ DEBUG_MODE = False
 # The port must match KODI_STREAM_PORT in koditox.c
 TOX_STREAM_URL = "udp://127.0.0.1:28890?overrun_nonfatal=1&fifo_size=50000"
 
-# Kodi plays a live stream late. Shortly after playback has started, the native
-# library drops this much sound and video, once. 0 turns it off. Too high a
-# value only makes Kodi run out of data and pause briefly.
-STARTUP_SKIP_SECONDS = 1.5
-STARTUP_SKIP_WAIT_SECONDS = 3.0
+# Kodi plays a live stream late, because it keeps a buffer of sound and video.
+# Kodi tells how full that buffer is (Player.CacheLevel). When it is fuller
+# than needed, the native library skips the part that is too much, in one jump.
+#
+# all levels are in percent of Kodi's buffer, 1 percent is 80 ms
+CACHE_LEVEL_MS = 80
+# skip down to this level. Lower is not better: when the sound buffer runs
+# low, Kodi plays 5 percent slower until the level is back at about 15 to 20
+CATCHUP_TARGET_LEVEL = 15
+# skip only when the buffer is fuller than this
+CATCHUP_START_LEVEL = 20
+# ... for this many seconds without a break
+CATCHUP_STABLE_SECONDS = 3.0
+# wait at least this long between two skips
+CATCHUP_PAUSE_SECONDS = 10.0
+# only skip in the first seconds of a playback, this is when Kodi collects too
+# much. Later Kodi looks after its buffer itself: after a network problem it
+# fills it to about 20 percent, and skipping that away only makes it fill again
+CATCHUP_PHASE_SECONDS = 30.0
 
 # how often the CPU load on the OSD is measured (Linux only)
 CPU_INTERVAL_SECONDS = 2.0
@@ -515,9 +529,11 @@ class ToxVideoMonitor(xbmc.Player):
         self.is_running = True
         self.osd = None
         self.poll_thread = None
-        # when the picture appeared, and whether we skipped already
+        # when the picture appeared
         self.av_started_at = None
-        self.startup_skip_done = False
+        # since when Kodi's buffer is too full, and when we skipped last
+        self.level_high_since = None
+        self.last_catch_up = None
         # the video size Kodi was started with
         self.video_size = None
         # set when the playback is over, play_video waits for it
@@ -586,24 +602,47 @@ class ToxVideoMonitor(xbmc.Player):
             # an older library can not tell
             return ""
 
-    def skip_startup_delay(self):
-        """Call this regularly. It skips only once per playback."""
-        if self.startup_skip_done or self.av_started_at is None:
+    def read_cache_level(self):
+        """Returns how full Kodi's playback buffer is (0 to 100), or None."""
+        try:
+            return int(xbmc.getInfoLabel('Player.CacheLevel'))
+        except ValueError:
+            # Kodi has no number yet
+            return None
+
+    def catch_up(self):
+        """Call this about once per second. Skips what Kodi has buffered too much."""
+        if self.av_started_at is None:
             return
 
-        if time.monotonic() - self.av_started_at < STARTUP_SKIP_WAIT_SECONDS:
+        now = time.monotonic()
+        if now - self.av_started_at > CATCHUP_PHASE_SECONDS:
             return
 
-        self.startup_skip_done = True
+        level = self.read_cache_level()
 
-        if STARTUP_SKIP_SECONDS <= 0:
+        # the buffer must be too full for some time, not just for a moment
+        if level is None or level <= CATCHUP_START_LEVEL:
+            self.level_high_since = None
             return
+        if self.level_high_since is None:
+            self.level_high_since = now
+        if now - self.level_high_since < CATCHUP_STABLE_SECONDS:
+            return
+
+        # give the last skip time to arrive in Kodi's buffer
+        if self.last_catch_up is not None and now - self.last_catch_up < CATCHUP_PAUSE_SECONDS:
+            return
+
+        skip_ms = (level - CATCHUP_TARGET_LEVEL) * CACHE_LEVEL_MS
+        self.last_catch_up = now
+        self.level_high_since = None
 
         try:
             self.native_lib.skip_stream.argtypes = [ctypes.c_int]
             self.native_lib.skip_stream.restype = None
-            self.native_lib.skip_stream(int(STARTUP_SKIP_SECONDS * 1000))
-            xbmc.log(f"[plugin.video.koditox] Skipped {STARTUP_SKIP_SECONDS}s of startup delay", xbmc.LOGINFO)
+            self.native_lib.skip_stream(skip_ms)
+            xbmc.log(f"[plugin.video.koditox] Buffer at {level}%, skipped {skip_ms} ms to catch up", xbmc.LOGINFO)
         except Exception as e:
             # an older library has no skip_stream, playback must go on anyway
             xbmc.log(f"[plugin.video.koditox] Could not skip: {e}", xbmc.LOGWARNING)
@@ -680,8 +719,9 @@ class ToxVideoMonitor(xbmc.Player):
             return
 
         self.av_started_at = time.monotonic()
-        # every playback gets its own startup skip, also a restarted one
-        self.startup_skip_done = False
+        # every playback starts with a new buffer, also a restarted one
+        self.level_high_since = None
+        self.last_catch_up = None
         xbmc.log("[plugin.video.koditox] Video active. Initializing OSD and starting polling loop.", xbmc.LOGINFO)
 
         xbmc.sleep(500)
@@ -742,7 +782,7 @@ class ToxVideoMonitor(xbmc.Player):
             ## xbmc.log(f"[plugin.video.koditox] Polled new metrics", xbmc.LOGINFO)
             native_string = string_buffer.value.decode('utf-8', errors='ignore')
 
-            self.skip_startup_delay()
+            self.catch_up()
             self.check_video_size(toxav_video_width.value, toxav_video_height.value)
 
             if self.osd is not None:
