@@ -15,6 +15,7 @@ It receives decentralized, encrypted audio/video calls and plays them directly o
 The lines in the top left corner of the video show frame rate, bitrate, resolution,
 connection type, caller name, network round trip time and the format of the incoming audio.<br>
 On Linux (also Raspberry Pi) the first line ends with the CPU load of the whole system.<br>
+`DELAY` is how far Kodi plays behind the incoming stream, it does not include the network.<br>
 The screenshots were taken in Kodi with a test call that sends a drawn demo scene.
 
 ## Build Status
@@ -62,6 +63,14 @@ Up to 9 friends can call at the same time, a 10th call is rejected.
 
 Playback restarts shortly when the picture changes between one caller and a group.
 A new box can stay black for a few seconds, until the caller sends a key frame.
+
+### Delay
+Kodi keeps a buffer and plays a live stream about 1.5 to 2 seconds late.
+
+- At the start Kodi often collects more than that, most of all when it has to wait for a key frame
+- The add-on reads Kodi's buffer level and skips what is too much, in one jump a few seconds after the picture appears
+- After the first 30 seconds nothing is skipped anymore, so there is no stutter later
+- The settings are the `CATCHUP_` values at the top of `addon.py`
 
 > **Note:** friend requests and calls are accepted automatically.
 > Only share your Tox ID / QR code with people you trust.
