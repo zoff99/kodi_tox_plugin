@@ -250,14 +250,23 @@ size_t koditox_grid_render(const bool shown[KODITOX_MAX_CALLERS], const uint8_t 
             }
         }
 
-        // with several callers every box is a quarter of the picture, no matter
-        // how many there are or what size they send. a caller who is the only
-        // one left fills the picture
-        int columns = (count > 1) ? 2 : 1;
-        int rows = (count > 2) ? 2 : 1;
+        // all boxes have the same size, no matter what size the callers send.
+        // 2 to 4 callers get a quarter of the picture each (2 columns), 5 to 9
+        // callers a ninth (3 columns). a caller who is the only one left fills
+        // the picture
+        int columns = 1;
+        if (count > 4)
+        {
+            columns = 3;
+        }
+        else if (count > 1)
+        {
+            columns = 2;
+        }
+        int rows = (count + columns - 1) / columns;
         int cell_w = KODITOX_GRID_WIDTH / columns;
         int cell_h = KODITOX_GRID_HEIGHT / columns;
-        // 2 callers make one row, put it in the middle
+        // fewer rows than columns, put them in the middle
         int top = (KODITOX_GRID_HEIGHT - rows * cell_h) / 2;
 
         clear_canvas();
