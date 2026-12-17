@@ -40,6 +40,11 @@ STARTUP_SKIP_WAIT_SECONDS = 3.0
 # how often the CPU load on the OSD is measured (Linux only)
 CPU_INTERVAL_SECONDS = 2.0
 
+# room for the names of all callers (9 names of up to 31 bytes, with line breaks)
+CALLER_NAMES_BUFFER_SIZE = 512
+# a longer list of caller names is put on two OSD lines
+CALLERS_LINE_MAX_CHARS = 60
+
 
 def load_native_library():
 
@@ -327,7 +332,9 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         x1, y1 = 15, 20  
         x2, y2 = 15, 35  
         x3, y3 = 15, 50
-        label_w = 600
+        x4, y4 = 15, 65
+        # wide enough for long caller names
+        label_w = 1200
         label_h = 20
         chosen_font = 'font10' 
         
@@ -371,6 +378,20 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         self.label_line3 = xbmcgui.ControlLabel(x3, y3, label_w, label_h, "", font=chosen_font, textColor=COLOR_WHITE)
         self.addControl(self.label_line3)
 
+        # --- LINE 4 GENERATION ---
+        # only used when the caller names need two lines
+        self.shadows_line4 = [
+            xbmcgui.ControlLabel(x4-1, y4,   label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x4+1, y4,   label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x4,   y4-1, label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK),
+            xbmcgui.ControlLabel(x4,   y4+1, label_w, label_h, "", font=chosen_font, textColor=COLOR_BLACK)
+        ]
+        for outline in self.shadows_line4:
+            self.addControl(outline)
+
+        self.label_line4 = xbmcgui.ControlLabel(x4, y4, label_w, label_h, "", font=chosen_font, textColor=COLOR_WHITE)
+        self.addControl(self.label_line4)
+
     def update_line1(self, text):
         for outline in self.shadows_line1:
             outline.setLabel(text)
@@ -385,6 +406,24 @@ class ToxOSDOverlay(xbmcgui.WindowDialog):
         for outline in self.shadows_line3:
             outline.setLabel(text)
         self.label_line3.setLabel(text)
+
+    def update_line4(self, text):
+        for outline in self.shadows_line4:
+            outline.setLabel(text)
+        self.label_line4.setLabel(text)
+
+
+def format_caller_lines(names):
+    """Returns the OSD lines for the caller names: one line, or two if long."""
+    one_line = "CALLERS: " + ", ".join(names)
+    if len(one_line) <= CALLERS_LINE_MAX_CHARS:
+        return [one_line]
+
+    # the first half of the names on the first line, the rest below
+    half = (len(names) + 1) // 2
+    first_line = "CALLERS: " + ", ".join(names[:half]) + ","
+    second_line = ", ".join(names[half:])
+    return [first_line, second_line]
 
 
 def format_audio_text(channels, sampling_rate):
@@ -487,8 +526,9 @@ class ToxVideoMonitor(xbmc.Player):
         self.av_started = threading.Event()
         # true while we stop and start the playback for a new video size
         self.restarting = False
-        # third OSD line as last shown, so it is only redrawn on a change
+        # third and fourth OSD line as last shown, so they are only redrawn on a change
         self.shown_line3 = None
+        self.shown_line4 = None
         # CPU load shown at the end of the first OSD line
         self.cpu_meter = CpuMeter()
         self.kodi_monitor = xbmc.Monitor()
@@ -516,6 +556,24 @@ class ToxVideoMonitor(xbmc.Player):
             self.native_lib.set_call_ended_callback(on_remote_call_ended)
         except AttributeError:
             xbmc.log("[plugin.video.koditox] Native library can not report a remote hangup.", xbmc.LOGWARNING)
+
+    def read_caller_lines(self):
+        """Returns the OSD lines with the names of 2 or more callers, else []."""
+        try:
+            names_buffer = ctypes.create_string_buffer(CALLER_NAMES_BUFFER_SIZE)
+            self.native_lib.get_caller_names.argtypes = [ctypes.c_char_p, ctypes.c_uint32]
+            self.native_lib.get_caller_names.restype = ctypes.c_int
+            count = self.native_lib.get_caller_names(names_buffer, CALLER_NAMES_BUFFER_SIZE)
+        except AttributeError:
+            # an older library has no such function, it puts the names into
+            # the second line itself
+            return []
+
+        if count < 2:
+            return []
+
+        text = names_buffer.value.decode('utf-8', errors='ignore')
+        return format_caller_lines(text.split("\n"))
 
     def read_audio_text(self):
         """Asks the native library for the format of the incoming audio."""
@@ -644,6 +702,7 @@ class ToxVideoMonitor(xbmc.Player):
             self.osd = ToxOSDOverlay()
             self.osd.show()
             self.shown_line3 = None
+            self.shown_line4 = None
 
             # Spawn the polling loop thread inside Python's safe territory
             if self.poll_thread is None or not self.poll_thread.is_alive():
@@ -693,17 +752,29 @@ class ToxVideoMonitor(xbmc.Player):
                     if cpu_text:
                         status_text += f" {cpu_text}"
                     self.osd.update_line1(status_text)
-                    status_text = f"{native_string}"
-                    self.osd.update_line2(status_text)
+
+                    # with several callers their names take one or two lines
+                    lines = self.read_caller_lines()
+                    if not lines:
+                        lines = [f"{native_string}"]
 
                     # this loop runs about once per second
                     status_text = f"RTT: {toxav_network_roundtrip_ms.value} ms"
                     audio_text = self.read_audio_text()
                     if audio_text:
                         status_text += f" AUDIO: {audio_text}"
-                    if status_text != self.shown_line3:
-                        self.shown_line3 = status_text
-                        self.osd.update_line3(status_text)
+                    lines.append(status_text)
+
+                    # lines 2 to 4, an unused fourth line stays empty
+                    while len(lines) < 3:
+                        lines.append("")
+                    self.osd.update_line2(lines[0])
+                    if lines[1] != self.shown_line3:
+                        self.shown_line3 = lines[1]
+                        self.osd.update_line3(lines[1])
+                    if lines[2] != self.shown_line4:
+                        self.shown_line4 = lines[2]
+                        self.osd.update_line4(lines[2])
                 except Exception as e:
                     # the overlay can be closed while a line is updated
                     xbmc.log(f"[plugin.video.koditox] Could not update the OSD: {e}", xbmc.LOGDEBUG)
