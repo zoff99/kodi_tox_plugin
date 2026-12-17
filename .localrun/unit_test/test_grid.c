@@ -141,6 +141,63 @@ static void test_four_callers(void)
     CHECK(pixel_is(480, 270, LUMA[3]));
 }
 
+// 5 callers: 3 columns and 2 rows of 213 x 120, in the middle
+static void test_five_callers(void)
+{
+    reset_grid();
+    for (int slot = 0; slot < 5; slot++)
+    {
+        send_caller(slot, 640, 360, LUMA[slot]);
+    }
+    CHECK(render_slots(0x1f));
+    CHECK(pixel_is(106, 120, LUMA[0]));
+    CHECK(pixel_is(319, 120, LUMA[1]));
+    CHECK(pixel_is(532, 120, LUMA[2]));
+    CHECK(pixel_is(106, 240, LUMA[3]));
+    CHECK(pixel_is(319, 240, LUMA[4]));
+    // the free cell and the bars above and below stay black
+    CHECK(pixel_is(532, 240, BLACK));
+    CHECK(pixel_is(319, 30, BLACK));
+    CHECK(pixel_is(319, 330, BLACK));
+}
+
+// all places taken: 3 rows, the last cell stays black
+static void test_all_callers(void)
+{
+    reset_grid();
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        send_caller(slot, 640, 360, LUMA[slot]);
+    }
+    CHECK(render_slots((1u << KODITOX_MAX_CALLERS) - 1));
+    for (int cell = 0; cell < KODITOX_MAX_CALLERS; cell++)
+    {
+        CHECK(pixel_is((cell % 3) * 213 + 106, (cell / 3) * 120 + 60, LUMA[cell]));
+    }
+    CHECK(pixel_is(532, 300, BLACK));
+}
+
+// a 4:3 and a portrait caller in boxes of 213 x 120
+static void test_small_boxes_keep_the_shape(void)
+{
+    reset_grid();
+    send_caller(0, 640, 480, LUMA[0]);
+    send_caller(1, 360, 640, LUMA[1]);
+    for (int slot = 2; slot < 6; slot++)
+    {
+        send_caller(slot, 640, 360, LUMA[slot]);
+    }
+    CHECK(render_slots(0x3f));
+    // 4:3: 160 pixels wide, black left and right
+    CHECK(pixel_is(106, 120, LUMA[0]));
+    CHECK(pixel_is(10, 120, BLACK));
+    CHECK(pixel_is(203, 120, BLACK));
+    // portrait: 66 pixels wide
+    CHECK(pixel_is(319, 120, LUMA[1]));
+    CHECK(pixel_is(240, 120, BLACK));
+    CHECK(pixel_is(400, 120, BLACK));
+}
+
 static void test_pictures_keep_their_shape(void)
 {
     reset_grid();
@@ -196,6 +253,7 @@ static void test_extreme_picture_sizes(void)
             send_caller(slot, sizes[i][0], sizes[i][1], LUMA[slot]);
         }
         CHECK(render(true, true, true, true));
+        CHECK(render_slots((1u << KODITOX_MAX_CALLERS) - 1));
         CHECK(render(true, false, false, false));
     }
 }
@@ -255,6 +313,9 @@ int main(void)
     RUN_TEST(test_one_caller_fills_the_picture);
     RUN_TEST(test_two_callers_get_boxes_of_equal_size);
     RUN_TEST(test_four_callers);
+    RUN_TEST(test_five_callers);
+    RUN_TEST(test_all_callers);
+    RUN_TEST(test_small_boxes_keep_the_shape);
     RUN_TEST(test_pictures_keep_their_shape);
     RUN_TEST(test_removed_caller_leaves_a_black_box);
     RUN_TEST(test_size_change_of_a_caller);
