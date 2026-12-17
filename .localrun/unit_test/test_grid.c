@@ -20,7 +20,7 @@
 // brightness of black, and of the test callers
 #define BLACK  16
 
-static const uint8_t LUMA[KODITOX_MAX_CALLERS] = {60, 100, 140, 180, 80, 120, 160, 200};
+static const uint8_t LUMA[KODITOX_MAX_CALLERS] = {60, 100, 140, 180, 80, 120, 160, 200, 220};
 
 static AVCodecContext *g_decoder = NULL;
 static AVFrame *g_picture = NULL;
@@ -161,7 +161,7 @@ static void test_five_callers(void)
     CHECK(pixel_is(319, 330, BLACK));
 }
 
-// all places taken: 3 rows, the last cell stays black
+// all places taken: 3 rows, no black cell is left
 static void test_all_callers(void)
 {
     reset_grid();
@@ -174,7 +174,6 @@ static void test_all_callers(void)
     {
         CHECK(pixel_is((cell % 3) * 213 + 106, (cell / 3) * 120 + 60, LUMA[cell]));
     }
-    CHECK(pixel_is(532, 300, BLACK));
 }
 
 // a 4:3 and a portrait caller in boxes of 213 x 120

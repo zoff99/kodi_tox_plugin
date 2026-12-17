@@ -15,7 +15,7 @@
 // ------------- settings, change these if needed -------------
 
 // at most 9, the grid has no room for more
-#define KODITOX_MAX_CALLERS    8
+#define KODITOX_MAX_CALLERS    9
 
 // size and frame rate of the grid, keep them low to save CPU
 #define KODITOX_GRID_WIDTH     640
