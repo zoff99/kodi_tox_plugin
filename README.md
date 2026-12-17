@@ -16,6 +16,7 @@ The lines in the top left corner of the video show frame rate, bitrate, resoluti
 connection type, caller name, network round trip time and the format of the incoming audio.<br>
 On Linux (also Raspberry Pi) the first line ends with the CPU load of the whole system.<br>
 `DELAY` is how far Kodi plays behind the incoming stream, it does not include the network.<br>
+`BUF` is how full Kodi's playback buffer is, 1 percent is 80 ms.<br>
 The screenshots were taken in Kodi with a test call that sends a drawn demo scene.
 
 ## Build Status

@@ -614,13 +614,17 @@ class ToxVideoMonitor(xbmc.Player):
             return None
 
     def read_delay_text(self):
-        """Returns how far Kodi plays behind the stream, like "1.7 s", or ""."""
+        """Returns the delay and Kodi's buffer level, like "DELAY: 1.7 s BUF: 15%".
+
+        The delay is how far Kodi plays behind the stream. Returns "" while
+        Kodi has no buffer level yet.
+        """
         level = self.read_cache_level()
         if level is None:
             return ""
 
         delay_ms = level * CACHE_LEVEL_MS + OUTPUT_DELAY_MS
-        return f"{delay_ms / 1000:.1f} s"
+        return f"DELAY: {delay_ms / 1000:.1f} s BUF: {level}%"
 
     def catch_up(self):
         """Call this about once per second. Skips what Kodi has buffered too much."""
@@ -814,7 +818,7 @@ class ToxVideoMonitor(xbmc.Player):
                     status_text = f"RTT: {toxav_network_roundtrip_ms.value} ms"
                     delay_text = self.read_delay_text()
                     if delay_text:
-                        status_text += f" DELAY: {delay_text}"
+                        status_text += f" {delay_text}"
                     audio_text = self.read_audio_text()
                     if audio_text:
                         status_text += f" AUDIO: {audio_text}"
