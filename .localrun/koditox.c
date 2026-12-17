@@ -1251,6 +1251,11 @@ typedef struct {
 
 // Global thread-local memory allocation
 static ToxTelemetryData g_latest_telemetry = {0, 0, 0, 0, 0, 0, 0, "", 0};
+// held while g_latest_telemetry is written (toxav thread) or read (Python)
+static pthread_mutex_t g_telemetry_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// size of the text buffer that addon.py passes to get_latest_telemetry()
+#define TELEMETRY_TEXT_SIZE 200
 
 // Your actual Tox library callback function running on the network thread
 static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_COMM_INFO comm_value,
@@ -1329,6 +1334,7 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
     }
 #endif
 
+    pthread_mutex_lock(&g_telemetry_lock);
     g_latest_telemetry.friend_number = friend_number;
     if ((int)comm_value == TOXAV_CALL_COMM_DECODER_CURRENT_BITRATE) { g_latest_telemetry.toxav_decoder_bitrate = comm_number; }
     if ((int)comm_value == TOXAV_CALL_COMM_NETWORK_ROUND_TRIP_MS) { g_latest_telemetry.toxav_network_roundtrip_ms = comm_number; }
@@ -1383,6 +1389,7 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
     }
     // Explicitly force null-termination at the very end of the array
     g_latest_telemetry.status_message[sizeof(g_latest_telemetry.status_message) - 1] = '\0';
+    pthread_mutex_unlock(&g_telemetry_lock);
 }
 
 
@@ -1404,6 +1411,7 @@ EXPORT int get_latest_telemetry(uint32_t *out_friend,
     // write_log("get_latest_telemetry ...");
     
     // Feed the stored variables into Python's reference pointers
+    pthread_mutex_lock(&g_telemetry_lock);
     *out_friend = g_latest_telemetry.friend_number;
 
     *toxav_decoder_bitrate = g_latest_telemetry.toxav_decoder_bitrate;
@@ -1414,7 +1422,8 @@ EXPORT int get_latest_telemetry(uint32_t *out_friend,
     *toxav_play_buffer_entries = g_latest_telemetry.toxav_play_buffer_entries;
     *toxav_incoming_fps = g_latest_telemetry.toxav_incoming_fps;
 
-    strcpy(out_string, g_latest_telemetry.status_message);
+    snprintf(out_string, TELEMETRY_TEXT_SIZE, "%s", g_latest_telemetry.status_message);
+    pthread_mutex_unlock(&g_telemetry_lock);
 
     if (g_grid_active)
     {
@@ -1423,15 +1432,15 @@ EXPORT int get_latest_telemetry(uint32_t *out_friend,
         *toxav_incoming_fps = KODITOX_GRID_FPS;
         *toxav_decoder_bitrate = KODITOX_GRID_KBIT;
 
-        // show the names of all callers, the caller of this buffer has 200 bytes
-        size_t used = (size_t)snprintf(out_string, 200, "CALLERS:");
+        // show the names of all callers
+        size_t used = (size_t)snprintf(out_string, TELEMETRY_TEXT_SIZE, "CALLERS:");
 
         pthread_mutex_lock(&caller_lock);
         for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
         {
-            if (g_callers[slot].used && used < 200)
+            if (g_callers[slot].used && used < TELEMETRY_TEXT_SIZE)
             {
-                used += (size_t)snprintf(out_string + used, 200 - used, " %s", g_callers[slot].name);
+                used += (size_t)snprintf(out_string + used, TELEMETRY_TEXT_SIZE - used, " %s", g_callers[slot].name);
             }
         }
         pthread_mutex_unlock(&caller_lock);

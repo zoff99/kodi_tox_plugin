@@ -495,6 +495,7 @@ static void *stress_media(void *arg)
         uint32_t f = (uint32_t)(rand_r(&seed) % (KODITOX_MAX_CALLERS + 2));
         t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, f, frame, (uint32_t)size, NULL, 1000);
         t_toxav_receive_audio_frame_pts_cb(FAKE_AV, f, pcm, 960, 2, 48000, NULL, 1000);
+        t_toxav_call_comm_cb(FAKE_AV, f, TOXAV_CALL_COMM_INCOMING_FPS, 12, NULL);
     }
     free(frame);
     return NULL;
