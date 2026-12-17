@@ -51,10 +51,11 @@ Kodi only receives audio and video, it never starts a call itself.
 Playback stops when the last call ends.
 
 ### Group Video
-Up to 4 friends can call at the same time, a 5th call is rejected.
+Up to 8 friends can call at the same time, a 9th call is rejected.
 
 - With one caller, the video is passed to Kodi unchanged
-- With 2 to 4 callers, Kodi shows them in boxes of equal size, each picture keeps its shape
+- With 2 to 4 callers, Kodi shows them in a 2x2 grid, with 5 to 8 callers in a 3x3 grid
+- All boxes have the same size, each picture keeps its shape
 - The group picture is 640x360 at 12 frames per second, to save CPU and bandwidth
 - The voices of all callers are mixed together
 
