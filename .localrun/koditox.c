@@ -346,6 +346,63 @@ EXPORT int64_t get_current_caller(void)
 }
 
 // returns the slot of the new call, or -1 if all slots are taken
+// 1 = this byte may be shown on the OSD, 0 = it is replaced by '_'.
+// Text from other Tox users (their names) only ever reaches the OSD through
+// copy_safe_text(), so the OSD gets nothing but these plain ASCII characters:
+//   letters, digits, space and  ! # & ' ( ) * + , - . / : ; = ? @ _
+// Left out on purpose:
+//   - control characters (0x00 - 0x1F) and DEL (0x7F)
+//   - every byte above 0x7F, so also all UTF-8 characters
+//   - [ and ] (Kodi label tags like [COLOR] and [B]) and $ (Kodi $INFO[...])
+//   - % (printf formats), " ` \ < > { } | ~ ^
+static const uint8_t g_safe_text_chars[256] =
+{
+    // 0x00 - 0x0F: control characters
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // 0x10 - 0x1F: control characters
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // 0x20 - 0x2F: space !  "  #  $  %  &  '  (  )  *  +  ,  -  .  /
+    1, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    // 0x30 - 0x3F: 0  1  2  3  4  5  6  7  8  9  :  ;  <  =  >  ?
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1,
+    // 0x40 - 0x4F: @  A  B  C  D  E  F  G  H  I  J  K  L  M  N  O
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    // 0x50 - 0x5F: P  Q  R  S  T  U  V  W  X  Y  Z  [  \  ]  ^  _
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    // 0x60 - 0x6F: `  a  b  c  d  e  f  g  h  i  j  k  l  m  n  o
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    // 0x70 - 0x7F: p  q  r  s  t  u  v  w  x  y  z  {  |  }  ~  DEL
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    // 0x80 - 0xFF: not listed here, so they are all 0
+};
+
+// copies "length" bytes of "src" into "dst" and replaces every byte that is
+// not allowed in g_safe_text_chars by '_'. A 0 byte in "src" is replaced too,
+// it does not end the text. At most "size" - 1 bytes are copied, "dst" always
+// ends with a 0 when "size" is not 0. Returns the bytes written without the 0
+static size_t copy_safe_text(char *dst, size_t size, const uint8_t *src, size_t length)
+{
+    size_t used = 0;
+
+    if (dst == NULL || size == 0)
+    {
+        return 0;
+    }
+
+    if (src != NULL)
+    {
+        while (used < length && used + 1 < size)
+        {
+            uint8_t byte = src[used];
+            dst[used] = (g_safe_text_chars[byte] == 1) ? (char)byte : '_';
+            used++;
+        }
+    }
+
+    dst[used] = '\0';
+    return used;
+}
+
 static int add_caller(uint32_t friend_number, const char *name)
 {
     pthread_mutex_lock(&caller_lock);
@@ -364,11 +421,7 @@ static int add_caller(uint32_t friend_number, const char *name)
         g_callers[slot].used = true;
         g_callers[slot].friend_number = friend_number;
         // a name that is too long is cut off, the OSD has only little room
-        int written = snprintf(g_callers[slot].name, sizeof(g_callers[slot].name), "%s", name);
-        if (written < 0)
-        {
-            g_callers[slot].name[0] = '\0';
-        }
+        copy_safe_text(g_callers[slot].name, sizeof(g_callers[slot].name), (const uint8_t *)name, strlen(name));
     }
     pthread_mutex_unlock(&caller_lock);
 
@@ -551,14 +604,9 @@ EXPORT int get_caller_names(char *out, uint32_t size)
             out[used] = '\n';
             used++;
         }
-        for (const char *c = g_callers[slot].name; *c != '\0' && used + 1 < size; c++)
-        {
-            // a name can hold anything, a line break in it would split it
-            unsigned char letter = (unsigned char)*c;
-            out[used] = (letter < 0x20) ? ' ' : (char)letter;
-            used++;
-        }
-        out[used] = '\0';
+        // "used" is always below "size" here
+        const char *name = g_callers[slot].name;
+        used += copy_safe_text(out + used, size - used, (const uint8_t *)name, strlen(name));
     }
     pthread_mutex_unlock(&caller_lock);
 
@@ -764,14 +812,17 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
     }
 
     // the name is shown on the OSD
+    // the name comes from the other side, it can hold any bytes. only the
+    // safe copy of it is used
+    uint8_t raw_name[TOX_MAX_NAME_LENGTH];
     char name[TOX_MAX_NAME_LENGTH + 1] = "???";
     Tox *tox = toxav_get_tox(av);
     TOX_ERR_FRIEND_QUERY query_error;
     size_t name_length = tox_friend_get_name_size(tox, friend_number, &query_error);
     if (query_error == TOX_ERR_FRIEND_QUERY_OK && name_length > 0 && name_length <= TOX_MAX_NAME_LENGTH
-            && tox_friend_get_name(tox, friend_number, (uint8_t *)name, &query_error))
+            && tox_friend_get_name(tox, friend_number, raw_name, &query_error))
     {
-        name[name_length] = '\0';
+        copy_safe_text(name, sizeof(name), raw_name, name_length);
     }
 
     if (add_caller(friend_number, name) >= 0)
@@ -1312,8 +1363,14 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
             {
                 if (tox_friend_get_name(t, friend_number, f_name, &error4) && error4 == TOX_ERR_FRIEND_QUERY_OK)
                 {
-                    snprintf(g_latest_telemetry.status_message, sizeof(g_latest_telemetry.status_message), 
-                             "CON: %s CALLER: %s", tc_str, f_name);
+                    char *message = g_latest_telemetry.status_message;
+                    size_t message_size = sizeof(g_latest_telemetry.status_message);
+                    int prefix = snprintf(message, message_size, "CON: %s CALLER: ", tc_str);
+                    if (prefix > 0 && (size_t)prefix < message_size)
+                    {
+                        // the name comes from the other side, only show a safe copy
+                        copy_safe_text(message + prefix, message_size - (size_t)prefix, f_name, name_len);
+                    }
                 }
                 free(f_name);
             }

@@ -201,7 +201,7 @@ static void test_caller_names(void)
     call_from(1);
     call_from(2);
     CHECK(get_caller_names(names, sizeof(names)) == 3);
-    CHECK(strcmp(names, "Alice\nBob Smith\nCarol") == 0);
+    CHECK(strcmp(names, "Alice\nBob_Smith\nCarol") == 0);
 
     // a small buffer is cut off and still ends with a 0
     char *small = malloc(8);
@@ -211,6 +211,150 @@ static void test_caller_names(void)
 
     CHECK(get_caller_names(NULL, 0) == 3);
     CHECK(get_caller_names(names, 0) == 3);
+}
+
+// copies "length" bytes of "src" with a buffer of "size" bytes and compares
+static bool safe_copy_is(const char *src, size_t length, size_t size, const char *expected)
+{
+    char *dst = malloc(size);
+    copy_safe_text(dst, size, (const uint8_t *)src, length);
+    bool same = (strcmp(dst, expected) == 0);
+    free(dst);
+    return same;
+}
+
+// the allowed characters, written down a second time, independent of the
+// table in koditox.c
+static const char ALLOWED[] =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    " !#&'()*+,-./:;=?@_";
+
+static void test_every_byte_against_the_whitelist(void)
+{
+    for (int value = 0; value < 256; value++)
+    {
+        uint8_t byte = (uint8_t)value;
+        char dst[2];
+        copy_safe_text(dst, sizeof(dst), &byte, 1);
+
+        bool allowed = (value != 0 && strchr(ALLOWED, value) != NULL);
+        char expected = allowed ? (char)value : '_';
+        if (dst[0] != expected || dst[1] != '\0')
+        {
+            printf("  byte 0x%02x\n", value);
+            CHECK(dst[0] == expected && dst[1] == '\0');
+        }
+    }
+}
+
+static void test_names_are_made_safe(void)
+{
+    CHECK(safe_copy_is("Alice Smith-Jones", 17, 64, "Alice Smith-Jones"));
+    // Kodi label tags and info labels
+    CHECK(safe_copy_is("[COLOR 00000000]x[/COLOR]", 25, 64, "_COLOR 00000000_x_/COLOR_"));
+    CHECK(safe_copy_is("$INFO[System.Time]", 18, 64, "_INFO_System.Time_"));
+    // printf formats, quotes and line breaks
+    CHECK(safe_copy_is("%s%n\"a\"\n\r\t", 10, 64, "_s_n_a____"));
+    // UTF-8: every byte of "ö" becomes '_'
+    CHECK(safe_copy_is("J\xc3\xb6rg", 5, 64, "J__rg"));
+    // a 0 byte does not end the name
+    CHECK(safe_copy_is("ab\0cd", 5, 64, "ab_cd"));
+    // only "length" bytes are read
+    CHECK(safe_copy_is("abcdef", 3, 64, "abc"));
+
+    // the 0 at the end always fits
+    CHECK(safe_copy_is("abcdef", 6, 4, "abc"));
+    CHECK(safe_copy_is("abcdef", 6, 1, ""));
+    CHECK(safe_copy_is("abc", 0, 8, ""));
+    CHECK(copy_safe_text(NULL, 10, (const uint8_t *)"abc", 3) == 0);
+
+    char dst[4] = "xyz";
+    CHECK(copy_safe_text(dst, sizeof(dst), NULL, 3) == 0 && dst[0] == '\0');
+}
+
+// random bytes must always give only allowed characters and an ending 0
+static void test_random_names(void)
+{
+    unsigned seed = 1;
+    uint8_t src[200];
+    char dst[64];
+
+    for (int round = 0; round < 100000; round++)
+    {
+        size_t length = (size_t)(rand_r(&seed) % sizeof(src));
+        for (size_t i = 0; i < length; i++)
+        {
+            src[i] = (uint8_t)rand_r(&seed);
+        }
+
+        size_t size = 1 + (size_t)(rand_r(&seed) % sizeof(dst));
+        size_t written = copy_safe_text(dst, size, src, length);
+        bool ok = (written < size && dst[written] == '\0' && strlen(dst) == written);
+
+        for (size_t i = 0; ok && i < written; i++)
+        {
+            ok = (strchr(ALLOWED, dst[i]) != NULL || dst[i] == '_');
+        }
+        if (!ok)
+        {
+            CHECK(ok);
+            break;
+        }
+    }
+}
+
+// the single caller line also gets only a safe copy of the name
+static void test_unsafe_name_in_the_connection_line(void)
+{
+    reset_all();
+    char long_name[TOX_MAX_NAME_LENGTH + 1];
+    memset(long_name, '[', TOX_MAX_NAME_LENGTH);
+    long_name[TOX_MAX_NAME_LENGTH] = '\0';
+    fake_set_friend_name(0, "$INFO[x]");
+    fake_set_friend_name(1, long_name);
+
+    uint32_t friend_number = 0;
+    int64_t bitrate = 0, rtt = 0, fps = 0;
+    uint32_t width = 0, height = 0;
+    int32_t entries = 0;
+    char text[200];
+    is_streaming_active = 1;
+
+    t_toxav_call_comm_cb(FAKE_AV, 0, TOXAV_CALL_COMM_INCOMING_FPS, 12, NULL);
+    get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
+    CHECK(strcmp(text, "CON: UDP CALLER: _INFO_x_") == 0);
+
+    // a long name is cut, the line still ends with a 0
+    t_toxav_call_comm_cb(FAKE_AV, 1, TOXAV_CALL_COMM_INCOMING_FPS, 12, NULL);
+    get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
+    CHECK(strncmp(text, "CON: UDP CALLER: ____", 21) == 0);
+    CHECK(strlen(text) == 99);
+
+    is_streaming_active = 0;
+}
+
+// names from toxcore reach the caller list and the OSD only as a safe copy
+static void test_unsafe_caller_names(void)
+{
+    reset_all();
+    fake_set_friend_name(0, "[B]J\xc3\xb6rg[/B]");
+    fake_set_friend_name(1, "$INFO[x]%s");
+    call_from(0);
+    call_from(1);
+
+    char names[64];
+    CHECK(get_caller_names(names, sizeof(names)) == 2);
+    CHECK(strcmp(names, "_B_J__rg_/B_\n_INFO_x__s") == 0);
+
+    uint32_t friend_number = 0;
+    int64_t bitrate = 0, rtt = 0, fps = 0;
+    uint32_t width = 0, height = 0;
+    int32_t entries = 0;
+    char text[200];
+    is_streaming_active = 1;
+    get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
+    is_streaming_active = 0;
+    CHECK(strcmp(text, "CALLERS: _B_J__rg_/B_ _INFO_x__s") == 0);
 }
 
 static void test_audio_format(void)
@@ -434,6 +578,11 @@ int main(void)
     RUN_TEST(test_error_state_ends_the_call);
     RUN_TEST(test_names);
     RUN_TEST(test_caller_names);
+    RUN_TEST(test_every_byte_against_the_whitelist);
+    RUN_TEST(test_names_are_made_safe);
+    RUN_TEST(test_random_names);
+    RUN_TEST(test_unsafe_caller_names);
+    RUN_TEST(test_unsafe_name_in_the_connection_line);
     RUN_TEST(test_audio_format);
     RUN_TEST(test_media_callbacks_with_bad_input);
     RUN_TEST(test_back_to_one_caller_leaves_the_grid_at_an_sps);
