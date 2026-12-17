@@ -50,6 +50,9 @@ CATCHUP_PAUSE_SECONDS = 10.0
 # much. Later Kodi looks after its buffer itself: after a network problem it
 # fills it to about 20 percent, and skipping that away only makes it fill again
 CATCHUP_PHASE_SECONDS = 30.0
+# time from Kodi's buffer to screen and speaker, added to the delay on the OSD.
+# Measured on a Linux PC, other devices can differ a bit
+OUTPUT_DELAY_MS = 450
 
 # how often the CPU load on the OSD is measured (Linux only)
 CPU_INTERVAL_SECONDS = 2.0
@@ -610,6 +613,15 @@ class ToxVideoMonitor(xbmc.Player):
             # Kodi has no number yet
             return None
 
+    def read_delay_text(self):
+        """Returns how far Kodi plays behind the stream, like "1.7 s", or ""."""
+        level = self.read_cache_level()
+        if level is None:
+            return ""
+
+        delay_ms = level * CACHE_LEVEL_MS + OUTPUT_DELAY_MS
+        return f"{delay_ms / 1000:.1f} s"
+
     def catch_up(self):
         """Call this about once per second. Skips what Kodi has buffered too much."""
         if self.av_started_at is None:
@@ -800,6 +812,9 @@ class ToxVideoMonitor(xbmc.Player):
 
                     # this loop runs about once per second
                     status_text = f"RTT: {toxav_network_roundtrip_ms.value} ms"
+                    delay_text = self.read_delay_text()
+                    if delay_text:
+                        status_text += f" DELAY: {delay_text}"
                     audio_text = self.read_audio_text()
                     if audio_text:
                         status_text += f" AUDIO: {audio_text}"
