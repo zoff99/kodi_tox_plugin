@@ -68,10 +68,12 @@ static void test_one_call(void)
     CHECK(g_ended_calls == 1);
 }
 
-static void test_four_calls_and_the_fifth_is_rejected(void)
+static void test_all_places_taken_and_one_more_is_rejected(void)
 {
+    const uint32_t extra = KODITOX_MAX_CALLERS;
+
     reset_all();
-    for (uint32_t f = 0; f < 5; f++)
+    for (uint32_t f = 0; f <= extra; f++)
     {
         fake_set_friend_name(f, "Friend");
         call_from(f);
@@ -79,21 +81,22 @@ static void test_four_calls_and_the_fifth_is_rejected(void)
 
     CHECK(caller_count() == KODITOX_MAX_CALLERS);
     CHECK(g_grid_active);
-    for (uint32_t f = 0; f < 4; f++)
+    for (uint32_t f = 0; f < extra; f++)
     {
         CHECK(fake_answer_count(f) == 1);
         CHECK(fake_cancel_count(f) == 0);
     }
-    CHECK(fake_answer_count(4) == 0);
-    CHECK(fake_cancel_count(4) == 1);
+    CHECK(fake_answer_count(extra) == 0);
+    CHECK(fake_cancel_count(extra) == 1);
 
     // Kodi is told only when the last one has gone
-    hang_up_from(0);
-    hang_up_from(1);
-    hang_up_from(2);
+    for (uint32_t f = 0; f < extra - 1; f++)
+    {
+        hang_up_from(f);
+    }
     CHECK(g_ended_calls == 0);
     CHECK(caller_count() == 1);
-    hang_up_from(3);
+    hang_up_from(extra - 1);
     CHECK(g_ended_calls == 1);
     CHECK(!g_grid_active);
 }
@@ -101,14 +104,14 @@ static void test_four_calls_and_the_fifth_is_rejected(void)
 static void test_a_free_place_is_used_again(void)
 {
     reset_all();
-    for (uint32_t f = 0; f < 4; f++)
+    for (uint32_t f = 0; f < KODITOX_MAX_CALLERS; f++)
     {
         call_from(f);
     }
     hang_up_from(1);
-    call_from(9);
-    CHECK(caller_count() == 4);
-    CHECK(fake_answer_count(9) == 1);
+    call_from(15);
+    CHECK(caller_count() == KODITOX_MAX_CALLERS);
+    CHECK(fake_answer_count(15) == 1);
 }
 
 static void test_same_friend_calls_twice(void)
@@ -296,7 +299,7 @@ static void *stress_calls(void *arg)
     unsigned seed = (unsigned)(uintptr_t)arg;
     while (g_stress_run)
     {
-        uint32_t f = (uint32_t)(rand_r(&seed) % 6);
+        uint32_t f = (uint32_t)(rand_r(&seed) % (KODITOX_MAX_CALLERS + 2));
         if (rand_r(&seed) % 2)
         {
             call_from(f);
@@ -318,7 +321,7 @@ static void *stress_media(void *arg)
 
     while (g_stress_run)
     {
-        uint32_t f = (uint32_t)(rand_r(&seed) % 6);
+        uint32_t f = (uint32_t)(rand_r(&seed) % (KODITOX_MAX_CALLERS + 2));
         t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, f, frame, (uint32_t)size, NULL, 1000);
         t_toxav_receive_audio_frame_pts_cb(FAKE_AV, f, pcm, 960, 2, 48000, NULL, 1000);
     }
@@ -395,7 +398,7 @@ int main(void)
     av_log_set_level(AV_LOG_QUIET);
 
     RUN_TEST(test_one_call);
-    RUN_TEST(test_four_calls_and_the_fifth_is_rejected);
+    RUN_TEST(test_all_places_taken_and_one_more_is_rejected);
     RUN_TEST(test_a_free_place_is_used_again);
     RUN_TEST(test_same_friend_calls_twice);
     RUN_TEST(test_failed_answer_frees_the_place);

@@ -20,7 +20,7 @@
 // brightness of black, and of the test callers
 #define BLACK  16
 
-static const uint8_t LUMA[KODITOX_MAX_CALLERS] = {60, 100, 140, 180};
+static const uint8_t LUMA[KODITOX_MAX_CALLERS] = {60, 100, 140, 180, 80, 120, 160, 200};
 
 static AVCodecContext *g_decoder = NULL;
 static AVFrame *g_picture = NULL;
@@ -48,10 +48,15 @@ static void send_caller(int slot, int width, int height, uint8_t luma)
     free(frame);
 }
 
-// renders the grid and decodes it into g_picture
-static bool render(bool slot0, bool slot1, bool slot2, bool slot3)
+// renders the grid and decodes it into g_picture. bit 0 of "slots" stands
+// for slot 0, bit 1 for slot 1 and so on
+static bool render_slots(unsigned slots)
 {
-    bool shown[KODITOX_MAX_CALLERS] = {slot0, slot1, slot2, slot3};
+    bool shown[KODITOX_MAX_CALLERS];
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        shown[slot] = ((slots >> slot) & 1) != 0;
+    }
     const uint8_t *h264 = NULL;
     size_t size = koditox_grid_render(shown, &h264);
     if (size == 0)
@@ -72,6 +77,12 @@ static bool render(bool slot0, bool slot1, bool slot2, bool slot3)
     }
     av_packet_free(&packet);
     return got_picture;
+}
+
+// the same for the first 4 slots
+static bool render(bool slot0, bool slot1, bool slot2, bool slot3)
+{
+    return render_slots((slot0 ? 1u : 0u) | (slot1 ? 2u : 0u) | (slot2 ? 4u : 0u) | (slot3 ? 8u : 0u));
 }
 
 // true if the pixel has about this brightness (H264 is not exact)
