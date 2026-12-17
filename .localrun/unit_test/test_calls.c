@@ -186,6 +186,33 @@ static void test_names(void)
     CHECK(fps == KODITOX_GRID_FPS);
 }
 
+static void test_caller_names(void)
+{
+    reset_all();
+    char names[64];
+
+    CHECK(get_caller_names(names, sizeof(names)) == 0);
+    CHECK(names[0] == '\0');
+
+    fake_set_friend_name(0, "Alice");
+    fake_set_friend_name(1, "Bob\nSmith");
+    fake_set_friend_name(2, "Carol");
+    call_from(0);
+    call_from(1);
+    call_from(2);
+    CHECK(get_caller_names(names, sizeof(names)) == 3);
+    CHECK(strcmp(names, "Alice\nBob Smith\nCarol") == 0);
+
+    // a small buffer is cut off and still ends with a 0
+    char *small = malloc(8);
+    CHECK(get_caller_names(small, 8) == 3);
+    CHECK(strcmp(small, "Alice\nB") == 0);
+    free(small);
+
+    CHECK(get_caller_names(NULL, 0) == 3);
+    CHECK(get_caller_names(names, 0) == 3);
+}
+
 static void test_audio_format(void)
 {
     reset_all();
@@ -342,6 +369,7 @@ static void *stress_python(void *arg)
         get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
         get_audio_format(&channels, &rate);
         get_current_caller();
+        get_caller_names(text, sizeof(text));
         get_stream_position_ms();
     }
     return NULL;
@@ -405,6 +433,7 @@ int main(void)
     RUN_TEST(test_call_state_of_unknown_friend);
     RUN_TEST(test_error_state_ends_the_call);
     RUN_TEST(test_names);
+    RUN_TEST(test_caller_names);
     RUN_TEST(test_audio_format);
     RUN_TEST(test_media_callbacks_with_bad_input);
     RUN_TEST(test_back_to_one_caller_leaves_the_grid_at_an_sps);

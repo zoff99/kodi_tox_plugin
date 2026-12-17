@@ -518,6 +518,53 @@ EXPORT void get_audio_format(uint32_t *channels, uint32_t *sampling_rate)
 }
 
 // ends all calls
+// writes the names of all callers into "out", one name per line, for the OSD.
+// "size" is the size of "out" in bytes, the text is always ended with a 0 and
+// cut off if it does not fit. returns the number of callers
+EXPORT int get_caller_names(char *out, uint32_t size)
+{
+    int count = 0;
+    size_t used = 0;
+
+    if (out != NULL && size > 0)
+    {
+        out[0] = '\0';
+    }
+
+    pthread_mutex_lock(&caller_lock);
+    for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+    {
+        if (!g_callers[slot].used)
+        {
+            continue;
+        }
+        count++;
+
+        if (out == NULL || size == 0)
+        {
+            continue;
+        }
+
+        // a line break between the names, and room for the 0 at the end
+        if (count > 1 && used + 1 < size)
+        {
+            out[used] = '\n';
+            used++;
+        }
+        for (const char *c = g_callers[slot].name; *c != '\0' && used + 1 < size; c++)
+        {
+            // a name can hold anything, a line break in it would split it
+            unsigned char letter = (unsigned char)*c;
+            out[used] = (letter < 0x20) ? ' ' : (char)letter;
+            used++;
+        }
+        out[used] = '\0';
+    }
+    pthread_mutex_unlock(&caller_lock);
+
+    return count;
+}
+
 EXPORT void stop_toxav_call()
 {
     write_log("stop_toxav_call: stopping an active toxav call ...");
