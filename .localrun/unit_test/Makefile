@@ -20,13 +20,14 @@ CFLAGS := -g -O1 -pthread -D_GNU_SOURCE -Wall -I.. $(LIB_CFLAGS) $(SANITIZE) \
 LDLIBS := $(LIB_LIBS) -lpthread -lm
 
 BUILD := build
-TESTS := test_mixer test_stream test_grid test_calls
+TESTS := test_mixer test_stream test_grid test_recode test_calls
 
 # the files that every test program needs
 test_mixer_SRC := test_mixer.c ../koditox_mixer.c
 test_stream_SRC := test_stream.c h264_helper.c log_stub.c ../koditox_stream.c
 test_grid_SRC := test_grid.c h264_helper.c log_stub.c ../koditox_grid.c \
 	../koditox_stream.c
+test_recode_SRC := test_recode.c log_stub.c ../koditox_recode.c ../koditox_stream.c
 test_calls_SRC := test_calls.c h264_helper.c fake_tox.c ../koditox_grid.c \
 	../koditox_mixer.c ../koditox_stream.c
 
