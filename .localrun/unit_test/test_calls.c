@@ -8,6 +8,7 @@
 #include "harness.h"
 #include "h264_helper.h"
 #include "fake_tox.h"
+#include "yuv_helper.h"
 
 #include "../koditox.c"
 
@@ -439,6 +440,168 @@ static void test_back_to_one_caller_leaves_the_grid_at_an_sps(void)
     free(frame);
 }
 
+// a VP8 picture from toxcore, for this friend
+static void vp8_from(uint32_t friend_number, int width, int height)
+{
+    TestPicture p = make_picture(width, height, 100);
+    t_toxav_receive_video_frame_cb(FAKE_AV, friend_number, (uint16_t)width, (uint16_t)height,
+                                   p.y, p.u, p.v, p.ystride, p.ustride, p.vstride, NULL);
+    free_picture(&p);
+}
+
+static void h264_from(uint32_t friend_number)
+{
+    size_t size = 0;
+    uint8_t *frame = make_h264_picture(320, 180, 100, &size);
+    t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, friend_number, frame, (uint32_t)size, NULL, 1000);
+    free(frame);
+}
+
+// everything the stream wrote
+static size_t g_stream_bytes = 0;
+
+static void count_stream(const uint8_t *data, size_t size)
+{
+    (void)data;
+    g_stream_bytes += size;
+}
+
+static void test_one_vp8_caller(void)
+{
+    reset_all();
+    g_stream_bytes = 0;
+    koditox_stream_start(count_stream);
+    is_streaming_active = 1;
+
+    fake_set_friend_name(0, "Alice");
+    call_from(0);
+    vp8_from(0, 640, 480);
+    vp8_from(0, 640, 480);
+
+    // the pictures were turned into H264 and reached the stream
+    CHECK(g_stream_bytes > 0);
+    CHECK(current_video_width == 640 && current_video_height == 480);
+
+    // a new size is seen at once, the encoder starts again with an SPS
+    vp8_from(0, 480, 640);
+    CHECK(current_video_width == 480 && current_video_height == 640);
+
+    is_streaming_active = 0;
+    koditox_stream_stop();
+}
+
+static void test_codec_is_shown_with_the_name(void)
+{
+    reset_all();
+    is_streaming_active = 1;
+    fake_set_friend_name(0, "Alice");
+    fake_set_friend_name(1, "Bob");
+    fake_set_friend_name(2, "Carol");
+    call_from(0);
+    call_from(1);
+    call_from(2);
+    h264_from(0);
+    vp8_from(1, 320, 240);
+    // Carol sent no picture yet
+
+    char names[128];
+    CHECK(get_caller_names(names, sizeof(names)) == 3);
+    CHECK(strcmp(names, "Alice (H264)\nBob (VP8)\nCarol") == 0);
+
+    uint32_t friend_number = 0;
+    int64_t bitrate = 0, rtt = 0, fps = 0;
+    uint32_t width = 0, height = 0;
+    int32_t entries = 0;
+    char text[200];
+    get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
+    CHECK(strcmp(text, "CALLERS: Alice (H264) Bob (VP8) Carol") == 0);
+
+    // the line for one caller has it too
+    t_toxav_call_comm_cb(FAKE_AV, 1, TOXAV_CALL_COMM_INCOMING_FPS, 12, NULL);
+    hang_up_from(0);
+    hang_up_from(2);
+    vp8_from(1, 320, 240);
+    get_latest_telemetry(&friend_number, &bitrate, &width, &height, &rtt, &entries, &fps, text);
+    CHECK(strcmp(text, "CON: UDP CALLER: Bob (VP8)") == 0);
+
+    // the label is left out when it does not fit whole
+    char *small = malloc(8);
+    get_caller_names(small, 8);
+    CHECK(strcmp(small, "Bob") == 0);
+    free(small);
+
+    is_streaming_active = 0;
+}
+
+// a caller can change the codec during the call
+static void test_codec_change(void)
+{
+    reset_all();
+    is_streaming_active = 1;
+    fake_set_friend_name(0, "Alice");
+    call_from(0);
+
+    char names[64];
+    h264_from(0);
+    vp8_from(0, 320, 240);
+    get_caller_names(names, sizeof(names));
+    CHECK(strcmp(names, "Alice (VP8)") == 0);
+    h264_from(0);
+    get_caller_names(names, sizeof(names));
+    CHECK(strcmp(names, "Alice (H264)") == 0);
+
+    is_streaming_active = 0;
+}
+
+static void test_h264_and_vp8_in_the_grid(void)
+{
+    reset_all();
+    is_streaming_active = 1;
+    call_from(0);
+    call_from(1);
+    CHECK(g_grid_active);
+
+    h264_from(0);
+    vp8_from(1, 640, 360);
+    CHECK(g_grid_active);
+
+    // the H264 caller leaves: the VP8 caller is alone, its next picture
+    // switches back at once (an H264 caller waits for a key frame)
+    hang_up_from(0);
+    CHECK(g_grid_active);
+    vp8_from(1, 640, 360);
+    CHECK(!g_grid_active);
+    CHECK(current_video_width == 640);
+
+    is_streaming_active = 0;
+}
+
+static void test_bad_vp8_pictures(void)
+{
+    reset_all();
+    is_streaming_active = 1;
+    TestPicture p = make_picture(64, 64, 100);
+
+    // no call
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, p.u, p.v, 64, 32, 32, NULL);
+    call_from(3);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, NULL, p.u, p.v, 64, 32, 32, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, NULL, p.v, 64, 32, 32, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, p.u, NULL, 64, 32, 32, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 0, 0, p.y, p.u, p.v, 64, 32, 32, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, p.u, p.v, 16, 8, 8, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, p.u, p.v, -64, 32, 32, NULL);
+
+    // the same in the grid
+    call_from(4);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 0, 0, p.y, p.u, p.v, 64, 32, 32, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, p.y, p.u, p.v, 16, 8, 8, NULL);
+    t_toxav_receive_video_frame_cb(FAKE_AV, 3, 64, 64, NULL, p.u, p.v, 64, 32, 32, NULL);
+    free_picture(&p);
+
+    is_streaming_active = 0;
+}
+
 static void test_stop_hangs_up_all_calls(void)
 {
     reset_all();
@@ -488,16 +651,27 @@ static void *stress_media(void *arg)
     unsigned seed = (unsigned)(uintptr_t)arg;
     size_t size = 0;
     uint8_t *frame = make_h264_picture(320, 180, 100, &size);
+    TestPicture picture = make_picture(320, 240, 100);
     int16_t pcm[960 * 2] = {0};
 
     while (g_stress_run)
     {
         uint32_t f = (uint32_t)(rand_r(&seed) % (KODITOX_MAX_CALLERS + 2));
-        t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, f, frame, (uint32_t)size, NULL, 1000);
+        if (rand_r(&seed) % 2)
+        {
+            t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, f, frame, (uint32_t)size, NULL, 1000);
+        }
+        else
+        {
+            t_toxav_receive_video_frame_cb(FAKE_AV, f, (uint16_t)picture.width, (uint16_t)picture.height,
+                                           picture.y, picture.u, picture.v,
+                                           picture.ystride, picture.ustride, picture.vstride, NULL);
+        }
         t_toxav_receive_audio_frame_pts_cb(FAKE_AV, f, pcm, 960, 2, 48000, NULL, 1000);
         t_toxav_call_comm_cb(FAKE_AV, f, TOXAV_CALL_COMM_INCOMING_FPS, 12, NULL);
     }
     free(frame);
+    free_picture(&picture);
     return NULL;
 }
 
@@ -587,6 +761,11 @@ int main(void)
     RUN_TEST(test_audio_format);
     RUN_TEST(test_media_callbacks_with_bad_input);
     RUN_TEST(test_back_to_one_caller_leaves_the_grid_at_an_sps);
+    RUN_TEST(test_one_vp8_caller);
+    RUN_TEST(test_codec_is_shown_with_the_name);
+    RUN_TEST(test_codec_change);
+    RUN_TEST(test_h264_and_vp8_in_the_grid);
+    RUN_TEST(test_bad_vp8_pictures);
     RUN_TEST(test_stop_hangs_up_all_calls);
     RUN_TEST(test_threads_at_the_same_time);
     return test_summary("test_calls");

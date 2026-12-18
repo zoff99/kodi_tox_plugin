@@ -10,6 +10,7 @@
 
 #include "koditox_stream.h"
 #include "koditox_grid.h"
+#include "koditox_recode.h"
 #include "koditox_mixer.h"
 
 #include <libavutil/time.h>
@@ -89,12 +90,18 @@ static _Atomic int current_height = 0;
 static _Atomic uint32_t current_audio_channels = 0;
 static _Atomic uint32_t current_audio_rate = 0;
 
+// the video codec a caller sends, for the OSD
+#define CODEC_UNKNOWN  0
+#define CODEC_H264     1
+#define CODEC_VP8      2
+
 // one entry for every running call, the place in the list is the "slot"
 typedef struct
 {
     bool used;
     uint32_t friend_number;
     char name[32];
+    int codec;
 } Caller;
 
 static Caller g_callers[KODITOX_MAX_CALLERS];
@@ -420,6 +427,7 @@ static int add_caller(uint32_t friend_number, const char *name)
     {
         g_callers[slot].used = true;
         g_callers[slot].friend_number = friend_number;
+        g_callers[slot].codec = CODEC_UNKNOWN;
         // a name that is too long is cut off, the OSD has only little room
         copy_safe_text(g_callers[slot].name, sizeof(g_callers[slot].name), (const uint8_t *)name, strlen(name));
     }
@@ -440,6 +448,43 @@ static void leave_grid(void)
     g_grid_active = false;
     koditox_grid_close();
     pthread_mutex_unlock(&g_grid_lock);
+    // a VP8 caller who is alone again must start with a key frame
+    koditox_recode_close();
+}
+
+static void set_caller_codec(int slot, int codec)
+{
+    pthread_mutex_lock(&caller_lock);
+    g_callers[slot].codec = codec;
+    pthread_mutex_unlock(&caller_lock);
+}
+
+// " (H264)", " (VP8)" or "" for the OSD
+static const char *codec_label(int codec)
+{
+    if (codec == CODEC_H264)
+    {
+        return " (H264)";
+    }
+    if (codec == CODEC_VP8)
+    {
+        return " (VP8)";
+    }
+    return "";
+}
+
+static int caller_codec(uint32_t friend_number)
+{
+    int codec = CODEC_UNKNOWN;
+
+    pthread_mutex_lock(&caller_lock);
+    int slot = find_slot_locked(friend_number);
+    if (slot >= 0)
+    {
+        codec = g_callers[slot].codec;
+    }
+    pthread_mutex_unlock(&caller_lock);
+    return codec;
 }
 
 // returns how many calls are left, or -1 if this friend had no call
@@ -607,6 +652,15 @@ EXPORT int get_caller_names(char *out, uint32_t size)
         // "used" is always below "size" here
         const char *name = g_callers[slot].name;
         used += copy_safe_text(out + used, size - used, (const uint8_t *)name, strlen(name));
+
+        // the codec behind the name, our own text, only if it fits whole
+        const char *label = codec_label(g_callers[slot].codec);
+        size_t label_length = strlen(label);
+        if (used + label_length < size)
+        {
+            memcpy(out + used, label, label_length + 1);
+            used += label_length;
+        }
     }
     pthread_mutex_unlock(&caller_lock);
 
@@ -809,6 +863,7 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
         current_audio_rate = 0;
 
         koditox_stream_reset();
+        koditox_recode_close();
     }
 
     // the name is shown on the OSD
@@ -838,6 +893,8 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
         else if (caller_count() > 1)
         {
             g_grid_active = true;
+            // a VP8 caller who is alone again later must start with a key frame
+            koditox_recode_close();
         }
     }
     else
@@ -870,12 +927,69 @@ static void t_toxav_bit_rate_status_cb(ToxAV *av, uint32_t friend_number,
     write_log("t_toxav_bit_rate_status_cb: suggested audio_bit_rate=%u video_bit_rate=%u", audio_bit_rate, video_bit_rate);
 }
 
+// reads the video size from an SPS, it is further down
+static void parse_and_check_sps(const uint8_t *sps, size_t size);
+
+// decoded picture from toxcore. With the H264 callback registered, toxcore
+// only decodes VP8, so these pictures are always from a VP8 caller
 static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
         uint16_t width, uint16_t height,
         uint8_t const *y, uint8_t const *u, uint8_t const *v,
         int32_t ystride, int32_t ustride, int32_t vstride,
         void *user_data)
 {
+    if (!is_streaming_active)
+    {
+        return;
+    }
+
+    if (y == NULL || u == NULL || v == NULL)
+    {
+        return;
+    }
+
+    int slot = find_slot(friend_number);
+    if (slot < 0)
+    {
+        return;
+    }
+
+    set_caller_codec(slot, CODEC_VP8);
+
+    if (g_grid_active)
+    {
+        // back to one caller: every VP8 picture is complete, so switch over
+        // at once. leave_grid() makes the encoder start with a key frame
+        if (caller_count() == 1)
+        {
+            leave_grid();
+        }
+        else
+        {
+            koditox_grid_picture(slot, width, height, y, u, v, ystride, ustride, vstride);
+            return;
+        }
+    }
+
+    uint8_t *h264 = NULL;
+    size_t size = koditox_recode_picture(width, height, y, u, v, ystride, ustride, vstride, &h264);
+    if (size == 0)
+    {
+        return;
+    }
+
+    // the size for the OSD comes from the SPS, like for H264 callers
+    long sps = koditox_find_h264_nal(h264, size, 7); // 7 = SPS
+    if (sps >= 0)
+    {
+        parse_and_check_sps(&h264[sps], size - (size_t)sps);
+    }
+
+    // VP8 pictures come without the time they were recorded, so they are
+    // shown when they arrive. Sound and picture are not kept together
+    // (best effort, H264 is the codec that matters)
+    koditox_stream_video(h264, size, 0);
+    free(h264);
 }
 
 
@@ -1145,6 +1259,8 @@ static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_n
         return;
     }
 
+    set_caller_codec(slot, CODEC_H264);
+
     long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
 
     if (g_grid_active)
@@ -1375,7 +1491,11 @@ static void t_toxav_call_comm_cb(ToxAV *av, uint32_t friend_number, TOXAV_CALL_C
                     if (prefix > 0 && (size_t)prefix < message_size)
                     {
                         // the name comes from the other side, only show a safe copy
-                        copy_safe_text(message + prefix, message_size - (size_t)prefix, f_name, name_len);
+                        size_t name_end = (size_t)prefix + copy_safe_text(message + prefix, message_size - (size_t)prefix,
+                                                                          f_name, name_len);
+                        // the codec behind it, cut off if there is no room
+                        snprintf(message + name_end, message_size - name_end, "%s",
+                                 codec_label(caller_codec(friend_number)));
                     }
                 }
                 free(f_name);
@@ -1440,7 +1560,8 @@ EXPORT int get_latest_telemetry(uint32_t *out_friend,
         {
             if (g_callers[slot].used && used < TELEMETRY_TEXT_SIZE)
             {
-                used += (size_t)snprintf(out_string + used, TELEMETRY_TEXT_SIZE - used, " %s", g_callers[slot].name);
+                used += (size_t)snprintf(out_string + used, TELEMETRY_TEXT_SIZE - used, " %s%s",
+                                         g_callers[slot].name, codec_label(g_callers[slot].codec));
             }
         }
         pthread_mutex_unlock(&caller_lock);

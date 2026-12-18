@@ -28,7 +28,7 @@ test_stream_SRC := test_stream.c h264_helper.c log_stub.c ../koditox_stream.c
 test_grid_SRC := test_grid.c h264_helper.c log_stub.c ../koditox_grid.c \
 	../koditox_stream.c
 test_recode_SRC := test_recode.c log_stub.c ../koditox_recode.c ../koditox_stream.c
-test_calls_SRC := test_calls.c h264_helper.c fake_tox.c ../koditox_grid.c \
+test_calls_SRC := test_calls.c h264_helper.c fake_tox.c ../koditox_grid.c ../koditox_recode.c \
 	../koditox_mixer.c ../koditox_stream.c
 
 HEADERS := $(wildcard *.h ../*.h)
