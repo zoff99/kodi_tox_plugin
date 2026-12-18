@@ -8,6 +8,7 @@
 #include "harness.h"
 #include "h264_helper.h"
 #include "koditox_grid.h"
+#include "yuv_helper.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -290,6 +291,90 @@ static void test_broken_video_does_no_harm(void)
     CHECK(render(true, true, false, false));
 }
 
+// a VP8 caller: toxcore gives the YUV picture
+static void send_picture(int slot, int width, int height, uint8_t luma)
+{
+    TestPicture p = make_picture(width, height, luma);
+    koditox_grid_picture(slot, p.width, p.height, p.y, p.u, p.v, p.ystride, p.ustride, p.vstride);
+    free_picture(&p);
+}
+
+static void test_vp8_callers(void)
+{
+    reset_grid();
+    send_picture(0, 640, 360, LUMA[0]);
+    send_picture(1, 360, 640, LUMA[1]);  // portrait
+    CHECK(render(true, true, false, false));
+    CHECK(pixel_is(160, 180, LUMA[0]));
+    CHECK(pixel_is(5, 95, LUMA[0]));
+    // portrait: 100 pixels wide, black left and right
+    CHECK(pixel_is(480, 180, LUMA[1]));
+    CHECK(pixel_is(340, 180, BLACK));
+    CHECK(pixel_is(620, 180, BLACK));
+}
+
+// H264 and VP8 callers in the same grid
+static void test_h264_and_vp8_together(void)
+{
+    reset_grid();
+    send_caller(0, 640, 360, LUMA[0]);
+    send_picture(1, 1280, 720, LUMA[1]);
+    send_caller(2, 1920, 1080, LUMA[2]);
+    send_picture(3, 640, 480, LUMA[3]);
+    CHECK(render(true, true, true, true));
+    CHECK(pixel_is(160, 90, LUMA[0]));
+    CHECK(pixel_is(480, 90, LUMA[1]));
+    CHECK(pixel_is(160, 270, LUMA[2]));
+    CHECK(pixel_is(480, 270, LUMA[3]));
+
+    // a caller can change from H264 to VP8 and back, also starting with VP8
+    send_picture(4, 640, 360, LUMA[4]);
+    send_caller(4, 640, 360, LUMA[5]);
+    send_picture(0, 640, 360, LUMA[4]);
+    CHECK(render(true, true, true, true));
+    CHECK(pixel_is(160, 90, LUMA[4]));
+    send_caller(0, 640, 360, LUMA[5]);
+    CHECK(render(true, true, true, true));
+    CHECK(pixel_is(160, 90, LUMA[5]));
+}
+
+static void test_vp8_size_changes_and_odd_sizes(void)
+{
+    const int sizes[][2] = {{2, 2}, {3, 3}, {641, 361}, {1921, 1081}, {17, 1000},
+                            {1000, 17}, {640, 360}, {4096, 2}, {2, 4096}};
+
+    reset_grid();
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+    {
+        for (int slot = 0; slot < KODITOX_MAX_CALLERS; slot++)
+        {
+            send_picture(slot, sizes[i][0], sizes[i][1], LUMA[slot]);
+        }
+        CHECK(render_slots((1u << KODITOX_MAX_CALLERS) - 1));
+        CHECK(render(true, false, false, false));
+    }
+
+    // padded lines, like libvpx gives them
+    int w = 320;
+    int h = 180;
+    uint8_t *y = malloc(384 * 180);
+    uint8_t *u = malloc(192 * 90);
+    uint8_t *v = malloc(192 * 90);
+    memset(y, 0, 384 * 180);
+    for (int line = 0; line < h; line++)
+    {
+        memset(y + line * 384, LUMA[6], (size_t)w);
+    }
+    memset(u, 128, 192 * 90);
+    memset(v, 128, 192 * 90);
+    koditox_grid_picture(0, w, h, y, u, v, 384, 192, 192);
+    free(y);
+    free(u);
+    free(v);
+    CHECK(render(true, false, false, false));
+    CHECK(pixel_is(630, 180, LUMA[6]));
+}
+
 static void test_bad_input_is_ignored(void)
 {
     reset_grid();
@@ -300,6 +385,23 @@ static void test_bad_input_is_ignored(void)
     koditox_grid_video(0, data, 0);
     koditox_grid_remove(-1);
     koditox_grid_remove(KODITOX_MAX_CALLERS);
+
+    TestPicture p = make_picture(64, 64, LUMA[0]);
+    koditox_grid_picture(-1, 64, 64, p.y, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(KODITOX_MAX_CALLERS, 64, 64, p.y, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(0, 64, 64, NULL, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(0, 64, 64, p.y, NULL, p.v, 64, 32, 32);
+    koditox_grid_picture(0, 64, 64, p.y, p.u, NULL, 64, 32, 32);
+    koditox_grid_picture(0, 1, 64, p.y, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(0, 64, 0, p.y, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(0, -64, 64, p.y, p.u, p.v, 64, 32, 32);
+    koditox_grid_picture(0, 8192, 64, p.y, p.u, p.v, 8192, 4096, 4096);
+    koditox_grid_picture(0, 64, 64, p.y, p.u, p.v, 32, 32, 32);
+    koditox_grid_picture(0, 64, 64, p.y, p.u, p.v, 64, 16, 32);
+    koditox_grid_picture(0, 64, 64, p.y, p.u, p.v, 64, 32, 31);
+    free_picture(&p);
+    CHECK(render(true, false, false, false));
+    CHECK(pixel_is(320, 180, BLACK));
     koditox_grid_close();
     koditox_grid_close();
 }
@@ -320,6 +422,9 @@ int main(void)
     RUN_TEST(test_size_change_of_a_caller);
     RUN_TEST(test_extreme_picture_sizes);
     RUN_TEST(test_broken_video_does_no_harm);
+    RUN_TEST(test_vp8_callers);
+    RUN_TEST(test_h264_and_vp8_together);
+    RUN_TEST(test_vp8_size_changes_and_odd_sizes);
     RUN_TEST(test_bad_input_is_ignored);
 
     koditox_grid_close();

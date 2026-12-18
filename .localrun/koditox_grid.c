@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <libavcodec/avcodec.h>
+#include <libavutil/imgutils.h>
 #include <x264.h>
 
 typedef struct
@@ -49,7 +50,11 @@ static bool open_input(GridInput *input)
     input->decoder = avcodec_alloc_context3(codec);
     input->packet = av_packet_alloc();
     input->decoded = av_frame_alloc();
-    input->latest = av_frame_alloc();
+    // a VP8 picture may be there already (the caller changed the codec)
+    if (input->latest == NULL)
+    {
+        input->latest = av_frame_alloc();
+    }
     if (input->decoder == NULL || input->packet == NULL
             || input->decoded == NULL || input->latest == NULL)
     {
@@ -101,6 +106,65 @@ void koditox_grid_video(int slot, const uint8_t *data, size_t size)
             }
             av_packet_unref(input->packet);
         }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void koditox_grid_picture(int slot, int width, int height,
+                          const uint8_t *y, const uint8_t *u, const uint8_t *v,
+                          int ystride, int ustride, int vstride)
+{
+    if (slot < 0 || slot >= KODITOX_MAX_CALLERS || y == NULL || u == NULL || v == NULL)
+    {
+        return;
+    }
+
+    // toxcore sends at most 1920x1080, anything much larger is garbage
+    if (width < 2 || height < 2 || width > 4096 || height > 4096)
+    {
+        return;
+    }
+
+    // the strides must hold a whole line
+    int chroma_w = (width + 1) / 2;
+    int chroma_h = (height + 1) / 2;
+    if (ystride < width || ustride < chroma_w || vstride < chroma_w)
+    {
+        return;
+    }
+
+    pthread_mutex_lock(&g_lock);
+    GridInput *input = &g_inputs[slot];
+
+    if (input->latest == NULL)
+    {
+        input->latest = av_frame_alloc();
+    }
+
+    if (input->latest != NULL)
+    {
+        AVFrame *frame = input->latest;
+
+        // keep the buffer of the last picture if it fits, else get a new one
+        bool reuse = frame->buf[0] != NULL && frame->width == width && frame->height == height
+                     && frame->format == AV_PIX_FMT_YUV420P && av_frame_is_writable(frame);
+        if (!reuse)
+        {
+            av_frame_unref(frame);
+            frame->format = AV_PIX_FMT_YUV420P;
+            frame->width = width;
+            frame->height = height;
+            if (av_frame_get_buffer(frame, 0) < 0)
+            {
+                av_frame_unref(frame);
+                pthread_mutex_unlock(&g_lock);
+                return;
+            }
+        }
+
+        av_image_copy_plane(frame->data[0], frame->linesize[0], y, ystride, width, height);
+        av_image_copy_plane(frame->data[1], frame->linesize[1], u, ustride, chroma_w, chroma_h);
+        av_image_copy_plane(frame->data[2], frame->linesize[2], v, vstride, chroma_w, chroma_h);
     }
     pthread_mutex_unlock(&g_lock);
 }
