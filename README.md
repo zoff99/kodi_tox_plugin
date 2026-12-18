@@ -35,6 +35,8 @@ The screenshots were taken in Kodi with a test call that sends a drawn demo scen
 ### Required Tox Client
 You need a Tox client that uses the H264-capable c-toxcore implementation and sends **H.264** video
 (H.265 is not supported).<br>
+Clients that only send **VP8** work too, as best effort: the video is encoded to H.264 again,
+which costs CPU, and sound and picture are not kept in sync.<br>
 Recommended clients include:
 - **[TRIfAma](https://github.com/zoff99/trifa_ma)**
 - **[TRIfA](https://github.com/zoff99/ToxAndroidRefImpl)**
@@ -61,6 +63,8 @@ Up to 9 friends can call at the same time, a 10th call is rejected.
 - The group picture is 640x360 at 12 frames per second, to save CPU and bandwidth
 - The voices of all callers are mixed together
 - The OSD shows the names of all callers, a long list takes two lines
+- Every name shows the video codec of that caller, `(H264)` or `(VP8)`
+- H264 and VP8 callers can be in the same group
 
 Playback restarts shortly when the picture changes between one caller and a group.
 A new box can stay black for a few seconds, until the caller sends a key frame.
@@ -84,6 +88,7 @@ Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)
 
 - The native library gets H.264 video and raw PCM audio from toxcore
 - With one caller the video is copied as it is, it is **not** re-encoded
+- VP8 comes from toxcore as decoded pictures (YUV), they are encoded to H.264
 - With several callers the videos are decoded and encoded again as one picture
 - The audio is encoded to AAC (48000 Hz stereo)
 - Both go into one MPEG-TS stream, made with the statically linked FFmpeg libraries
@@ -94,6 +99,7 @@ Tox client --(encrypted call)--> libkoditox --(MPEG-TS on udp://127.0.0.1:28890)
 | `.localrun/koditox_stream.c` | MPEG-TS stream and audio/video timing |
 | `.localrun/koditox_grid.c` | group picture for several callers |
 | `.localrun/koditox_mixer.c` | mixed audio for several callers |
+| `.localrun/koditox_recode.c` | H.264 for callers that send VP8 |
 | `plugin.video.koditox/addon.py` | Kodi menu and playback |
 
 ## Audio/Video Sync
