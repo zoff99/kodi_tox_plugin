@@ -15,7 +15,7 @@ docker run --rm dockcross/linux-arm64 > ./dockcross-linux-arm64; chmod +x ./dock
 # ./dockcross-linux-arm64 bash -c './deps_linux.sh raspi "" nodownload' || exit 1
 
 ./dockcross-linux-arm64 bash -c '
-$CC -shared -g -O3 -fPIC -D_FORTIFY_SOURCE=2 --param=ssp-buffer-size=1 -fstack-protector-all \
+$CC -shared -s -O3 -fPIC -D_FORTIFY_SOURCE=2 --param=ssp-buffer-size=1 -fstack-protector-all \
     -L./inst/lib/ \
     -I./ \
     -I./inst/include/ \
