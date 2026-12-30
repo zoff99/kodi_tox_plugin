@@ -2,9 +2,9 @@
 #define KODITOX_RECODE_H
 
 /*
- * Turns the pictures of a VP8 caller into H264 for Kodi.
+ * Turns the pictures of a VP8 or H265 caller into H264 for Kodi.
  *
- * toxcore decodes VP8 itself and hands over YUV pictures (I420). Kodi only
+ * toxcore decodes both itself and hands over YUV pictures (I420). Kodi only
  * gets H264 from us, so the pictures are encoded again, in the size they
  * come in. Every new size starts a new encoder, its first frame is a key
  * frame with SPS.

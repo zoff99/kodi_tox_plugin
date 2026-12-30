@@ -94,6 +94,7 @@ static _Atomic uint32_t current_audio_rate = 0;
 #define CODEC_UNKNOWN  0
 #define CODEC_H264     1
 #define CODEC_VP8      2
+#define CODEC_H265     3
 
 // one entry for every running call, the place in the list is the "slot"
 typedef struct
@@ -448,7 +449,7 @@ static void leave_grid(void)
     g_grid_active = false;
     koditox_grid_close();
     pthread_mutex_unlock(&g_grid_lock);
-    // a VP8 caller who is alone again must start with a key frame
+    // a VP8 or H265 caller who is alone again must start with a key frame
     koditox_recode_close();
 }
 
@@ -459,7 +460,7 @@ static void set_caller_codec(int slot, int codec)
     pthread_mutex_unlock(&caller_lock);
 }
 
-// " (H264)", " (VP8)" or "" for the OSD
+// " (H264)", " (H265)", " (VP8)" or "" for the OSD
 static const char *codec_label(int codec)
 {
     if (codec == CODEC_H264)
@@ -469,6 +470,10 @@ static const char *codec_label(int codec)
     if (codec == CODEC_VP8)
     {
         return " (VP8)";
+    }
+    if (codec == CODEC_H265)
+    {
+        return " (H265)";
     }
     return "";
 }
@@ -893,7 +898,8 @@ static void t_toxav_call_cb(ToxAV *av, uint32_t friend_number, bool audio_enable
         else if (caller_count() > 1)
         {
             g_grid_active = true;
-            // a VP8 caller who is alone again later must start with a key frame
+            // a VP8 or H265 caller who is alone again later must start with a
+            // key frame
             koditox_recode_close();
         }
     }
@@ -930,13 +936,14 @@ static void t_toxav_bit_rate_status_cb(ToxAV *av, uint32_t friend_number,
 // reads the video size from an SPS, it is further down
 static void parse_and_check_sps(const uint8_t *sps, size_t size);
 
-// decoded picture from toxcore. With the H264 callback registered, toxcore
-// only decodes VP8, so these pictures are always from a VP8 caller
-static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
-        uint16_t width, uint16_t height,
-        uint8_t const *y, uint8_t const *u, uint8_t const *v,
-        int32_t ystride, int32_t ustride, int32_t vstride,
-        void *user_data)
+// shows one decoded picture of a VP8 or H265 caller: in the grid, or encoded
+// to H264 when there is only one caller. pts is the record time of the sender
+// in ms, or 0 if it is not known
+static void show_decoded_picture(uint32_t friend_number, int codec,
+                                 int width, int height,
+                                 const uint8_t *y, const uint8_t *u, const uint8_t *v,
+                                 int ystride, int ustride, int vstride,
+                                 uint64_t pts)
 {
     if (!is_streaming_active)
     {
@@ -954,11 +961,11 @@ static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
         return;
     }
 
-    set_caller_codec(slot, CODEC_VP8);
+    set_caller_codec(slot, codec);
 
     if (g_grid_active)
     {
-        // back to one caller: every VP8 picture is complete, so switch over
+        // back to one caller: every picture is complete here, so switch over
         // at once. leave_grid() makes the encoder start with a key frame
         if (caller_count() == 1)
         {
@@ -985,11 +992,23 @@ static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
         parse_and_check_sps(&h264[sps], size - (size_t)sps);
     }
 
-    // VP8 pictures come without the time they were recorded, so they are
-    // shown when they arrive. Sound and picture are not kept together
-    // (best effort, H264 is the codec that matters)
-    koditox_stream_video(h264, size, 0);
+    koditox_stream_video(h264, size, pts);
     free(h264);
+}
+
+// decoded picture from toxcore, without a time. toxcore uses this callback only
+// for VP8, because the callbacks for H264 and for pictures with a time are
+// registered too
+static void t_toxav_receive_video_frame_cb(ToxAV *av, uint32_t friend_number,
+        uint16_t width, uint16_t height,
+        uint8_t const *y, uint8_t const *u, uint8_t const *v,
+        int32_t ystride, int32_t ustride, int32_t vstride,
+        void *user_data)
+{
+    // without the time they were recorded, the pictures are shown when they
+    // arrive. Sound and picture are not kept together (best effort)
+    show_decoded_picture(friend_number, CODEC_VP8, width, height,
+                         y, u, v, ystride, ustride, vstride, 0);
 }
 
 
@@ -1292,12 +1311,17 @@ static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_n
 
 
 
+// decoded picture from toxcore, pts is the record time of the sender in ms.
+// toxcore uses this callback only for H265 (H264 goes to the raw H264 callback,
+// and VP8 to the callback without a time)
 static void t_toxav_receive_video_frame_pts_cb(ToxAV *av, uint32_t friend_number,
         uint16_t width, uint16_t height,
         const uint8_t *y, const uint8_t *u, const uint8_t *v,
         int32_t ystride, int32_t ustride, int32_t vstride,
         void *user_data, uint64_t pts)
 {
+    show_decoded_picture(friend_number, CODEC_H265, width, height,
+                         y, u, v, ystride, ustride, vstride, pts);
 }
 
 

@@ -3,7 +3,7 @@
 
 /*
  * Shows several callers in one picture: decodes the H264 of each caller (or
- * takes the YUV pictures of VP8 callers), places the pictures in a grid and
+ * takes the YUV pictures of VP8 and H265 callers), places the pictures in a grid and
  * encodes the grid as H264 again.
  *
  * All functions are thread safe.
@@ -28,7 +28,7 @@
 void koditox_grid_video(int slot, const uint8_t *data, size_t size);
 
 // one YUV 4:2:0 picture of the caller in this slot, for callers that send
-// VP8 (toxcore decodes it already)
+// VP8 or H265 (toxcore decodes them already)
 void koditox_grid_picture(int slot, int width, int height,
                           const uint8_t *y, const uint8_t *u, const uint8_t *v,
                           int ystride, int ustride, int vstride);

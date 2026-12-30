@@ -1,5 +1,5 @@
 /*
- * VP8 pictures to H264, see koditox_recode.h
+ * VP8 and H265 pictures to H264, see koditox_recode.h
  */
 
 #include "koditox_recode.h"

@@ -50,7 +50,7 @@ static bool open_input(GridInput *input)
     input->decoder = avcodec_alloc_context3(codec);
     input->packet = av_packet_alloc();
     input->decoded = av_frame_alloc();
-    // a VP8 picture may be there already (the caller changed the codec)
+    // a VP8 or H265 picture may be there already (the caller changed the codec)
     if (input->latest == NULL)
     {
         input->latest = av_frame_alloc();
