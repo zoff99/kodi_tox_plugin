@@ -103,6 +103,8 @@ typedef struct
     uint32_t friend_number;
     char name[32];
     int codec;
+    // the caller changed to H264, its next key frame is not here yet
+    bool wait_for_key_frame;
 } Caller;
 
 static Caller g_callers[KODITOX_MAX_CALLERS];
@@ -429,6 +431,7 @@ static int add_caller(uint32_t friend_number, const char *name)
         g_callers[slot].used = true;
         g_callers[slot].friend_number = friend_number;
         g_callers[slot].codec = CODEC_UNKNOWN;
+        g_callers[slot].wait_for_key_frame = false;
         // a name that is too long is cut off, the OSD has only little room
         copy_safe_text(g_callers[slot].name, sizeof(g_callers[slot].name), (const uint8_t *)name, strlen(name));
     }
@@ -453,11 +456,36 @@ static void leave_grid(void)
     koditox_recode_close();
 }
 
-static void set_caller_codec(int slot, int codec)
+// remembers the codec of this caller, for the OSD. returns true if the caller
+// used another codec before, a caller can change it during the call
+static bool set_caller_codec(int slot, int codec)
 {
     pthread_mutex_lock(&caller_lock);
+    int old_codec = g_callers[slot].codec;
     g_callers[slot].codec = codec;
     pthread_mutex_unlock(&caller_lock);
+
+    return old_codec != CODEC_UNKNOWN && old_codec != codec;
+}
+
+// H264 frames after a change from H265 or VP8 can only be used from the next
+// key frame on, the ones before it need pictures that we never got.
+// returns true if this frame must be skipped
+static bool skip_until_key_frame(int slot, bool codec_changed, bool is_key_frame)
+{
+    pthread_mutex_lock(&caller_lock);
+    if (codec_changed)
+    {
+        g_callers[slot].wait_for_key_frame = true;
+    }
+    if (is_key_frame)
+    {
+        g_callers[slot].wait_for_key_frame = false;
+    }
+    bool skip = g_callers[slot].wait_for_key_frame;
+    pthread_mutex_unlock(&caller_lock);
+
+    return skip;
 }
 
 // " (H264)", " (H265)", " (VP8)" or "" for the OSD
@@ -961,7 +989,12 @@ static void show_decoded_picture(uint32_t friend_number, int codec,
         return;
     }
 
-    set_caller_codec(slot, codec);
+    if (set_caller_codec(slot, codec))
+    {
+        // our encoder may still be open from before the change. Kodi got other
+        // frames since then, so start again with a key frame
+        koditox_recode_close();
+    }
 
     if (g_grid_active)
     {
@@ -1278,9 +1311,15 @@ static void t_toxav_receive_video_frame_h264_pts_cb(ToxAV *av, uint32_t friend_n
         return;
     }
 
-    set_caller_codec(slot, CODEC_H264);
+    bool codec_changed = set_caller_codec(slot, CODEC_H264);
 
     long sps = koditox_find_h264_nal(buf, buf_size, 7); // 7 = SPS
+
+    // a key frame starts with an SPS. until it comes, the last picture stays
+    if (skip_until_key_frame(slot, codec_changed, sps >= 0))
+    {
+        return;
+    }
 
     if (g_grid_active)
     {

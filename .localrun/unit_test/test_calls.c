@@ -630,6 +630,69 @@ static void test_codec_change(void)
     is_streaming_active = 0;
 }
 
+// keeps the last piece of video that went into the stream
+static uint8_t g_last_stream[256 * 1024];
+static size_t g_last_stream_size = 0;
+
+static void keep_stream(const uint8_t *data, size_t size)
+{
+    if (g_last_stream_size + size <= sizeof(g_last_stream))
+    {
+        memcpy(g_last_stream + g_last_stream_size, data, size);
+        g_last_stream_size += size;
+    }
+}
+
+// a caller goes from H264 to H265 and back, several times
+static void test_switch_between_h264_and_h265(void)
+{
+    reset_all();
+    koditox_stream_start(keep_stream);
+    is_streaming_active = 1;
+    fake_set_friend_name(0, "Alice");
+    call_from(0);
+
+    const uint8_t delta[] = {0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x10};
+    char names[64];
+
+    for (int round = 0; round < 3; round++)
+    {
+        // to H265: the first picture must be a key frame, also when our
+        // encoder was used before
+        g_last_stream_size = 0;
+        h265_from(0, 320, 180, 1000 + (uint64_t)round * 1000);
+        CHECK(koditox_find_h264_nal(g_last_stream, g_last_stream_size, 7) >= 0);
+        get_caller_names(names, sizeof(names));
+        CHECK(strcmp(names, "Alice (H265)") == 0);
+
+        // the next one is not
+        g_last_stream_size = 0;
+        h265_from(0, 320, 180, 1040 + (uint64_t)round * 1000);
+        CHECK(g_last_stream_size > 0);
+        CHECK(koditox_find_h264_nal(g_last_stream, g_last_stream_size, 7) < 0);
+
+        // to H264, but the key frame got lost: nothing goes to Kodi yet, the
+        // name shows the new codec already
+        g_last_stream_size = 0;
+        t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, 0, delta, sizeof(delta), NULL,
+                                                1080 + (uint64_t)round * 1000);
+        CHECK(g_last_stream_size == 0);
+        get_caller_names(names, sizeof(names));
+        CHECK(strcmp(names, "Alice (H264)") == 0);
+
+        // from the key frame on, everything is passed through again
+        h264_from(0);
+        CHECK(g_last_stream_size > 0);
+        g_last_stream_size = 0;
+        t_toxav_receive_video_frame_h264_pts_cb(FAKE_AV, 0, delta, sizeof(delta), NULL,
+                                                1160 + (uint64_t)round * 1000);
+        CHECK(g_last_stream_size > 0);
+    }
+
+    is_streaming_active = 0;
+    koditox_stream_stop();
+}
+
 static void test_h264_and_vp8_in_the_grid(void)
 {
     reset_all();
@@ -850,6 +913,7 @@ int main(void)
     RUN_TEST(test_all_codecs_in_the_grid);
     RUN_TEST(test_codec_is_shown_with_the_name);
     RUN_TEST(test_codec_change);
+    RUN_TEST(test_switch_between_h264_and_h265);
     RUN_TEST(test_h264_and_vp8_in_the_grid);
     RUN_TEST(test_bad_vp8_pictures);
     RUN_TEST(test_stop_hangs_up_all_calls);
