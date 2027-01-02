@@ -182,7 +182,7 @@ static const NetworkNode bootstrap_nodes[] = {
 
 
 // Forward declarations
-Tox *create_tox(const char* p_dir);
+Tox *create_tox(const char* p_dir, bool *savedata_damaged);
 void update_savedata_file(const Tox *tox);
 EXPORT const char* init(const char* profile_dir);
 
@@ -751,9 +751,45 @@ EXPORT void stop_toxav_call()
     }
 }
 
-Tox *create_tox(const char* p_dir)
+// a savedata file is much smaller than this, anything larger is broken
+#define MAX_SAVEDATA_SIZE  (64 * 1024 * 1024)
+
+// reads the whole file. returns the data, which the caller must free(), or NULL
+// if the file is empty, too large or can not be read
+static uint8_t *read_savedata(FILE *f, size_t *size)
 {
-    Tox *tox;
+    if (fseek(f, 0, SEEK_END) != 0)
+    {
+        return NULL;
+    }
+    long file_size = ftell(f);
+    if (file_size <= 0 || file_size > MAX_SAVEDATA_SIZE || fseek(f, 0, SEEK_SET) != 0)
+    {
+        return NULL;
+    }
+
+    uint8_t *data = calloc(1, (size_t)file_size);
+    if (data == NULL)
+    {
+        return NULL;
+    }
+    if (fread(data, (size_t)file_size, 1, f) != 1)
+    {
+        free(data);
+        return NULL;
+    }
+
+    *size = (size_t)file_size;
+    return data;
+}
+
+// loads Tox from the savedata file, or makes a new one if there is no file.
+// returns NULL if that fails. *savedata_damaged tells if the file is the reason,
+// the file is never changed here
+Tox *create_tox(const char* p_dir, bool *savedata_damaged)
+{
+    Tox *tox = NULL;
+    *savedata_damaged = false;
     struct Tox_Options options;
     tox_options_default(&options);
     
@@ -772,35 +808,47 @@ Tox *create_tox(const char* p_dir)
         return NULL;
     }
 
+    uint8_t *savedata = NULL;
     FILE *f = fopen(savedata_filename, "rb");
-    if (f)
+    if (f == NULL)
     {
-        fseek(f, 0, SEEK_END);
-        long fsize = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        uint8_t *savedata = calloc(1, fsize);
-        if (fread(savedata, fsize, 1, f) != 1)
+        // only a missing file means that this is the very first start. with any
+        // other error a new Tox would overwrite the old savedata
+        if (errno != ENOENT)
         {
-            write_log("create_tox: could not read the savedata file");
+            write_log("create_tox: could not open the savedata file, error %d", errno);
+            *savedata_damaged = true;
+            return NULL;
         }
-        fclose(f);
-        options.savedata_type = TOX_SAVEDATA_TYPE_TOX_SAVE;
-        options.savedata_data = savedata;
-        options.savedata_length = fsize;
-#ifdef TOX_HAVE_TOXUTIL
-        tox = tox_utils_new(&options, NULL);
-#else
-        tox = tox_new(&options, NULL);
-#endif
-        free((void *)savedata);
     }
     else
     {
+        size_t size = 0;
+        savedata = read_savedata(f, &size);
+        fclose(f);
+        if (savedata == NULL)
+        {
+            write_log("create_tox: the savedata file is empty or can not be read");
+            *savedata_damaged = true;
+            return NULL;
+        }
+        options.savedata_type = TOX_SAVEDATA_TYPE_TOX_SAVE;
+        options.savedata_data = savedata;
+        options.savedata_length = size;
+    }
+
+    TOX_ERR_NEW error = TOX_ERR_NEW_OK;
 #ifdef TOX_HAVE_TOXUTIL
-        tox = tox_utils_new(&options, NULL);
+    tox = tox_utils_new(&options, &error);
 #else
-        tox = tox_new(&options, NULL);
+    tox = tox_new(&options, &error);
 #endif
+    free(savedata);
+
+    if (tox == NULL)
+    {
+        write_log("create_tox: could not create Tox, error %d", (int)error);
+        *savedata_damaged = (error == TOX_ERR_NEW_LOAD_BAD_FORMAT || error == TOX_ERR_NEW_LOAD_ENCRYPTED);
     }
     return tox;
 }
@@ -934,9 +982,11 @@ EXPORT const char* init(const char* profile_dir) {
         return g_tox_id_hexstr;
     }
 
-    global_tox = create_tox(g_profile_dir);
+    bool savedata_damaged = false;
+    global_tox = create_tox(g_profile_dir, &savedata_damaged);
     if (!global_tox) {
-        return "error_initializing_tox_instance";
+        // addon.py knows these two texts
+        return savedata_damaged ? "error_savedata_damaged" : "error_initializing_tox_instance";
     }
 
     tox_self_set_name(global_tox, (uint8_t *)tox_name, strlen(tox_name), NULL);
@@ -947,6 +997,17 @@ EXPORT const char* init(const char* profile_dir) {
 
     TOXAV_ERR_NEW rc;
     global_toxav = toxav_new(global_tox, &rc);
+    if (global_toxav == NULL)
+    {
+        write_log("init: could not create ToxAV, error %d", (int)rc);
+#ifdef TOX_HAVE_TOXUTIL
+        tox_utils_kill(global_tox);
+#else
+        tox_kill(global_tox);
+#endif
+        global_tox = NULL;
+        return "error_initializing_tox_instance";
+    }
     toxav_audio_iterate_seperation(global_toxav, true);
 
     return g_tox_id_hexstr;
@@ -1756,6 +1817,12 @@ EXPORT int start_tox_service() {
     if (!global_tox) {
         write_log("start tox");
         init(g_profile_dir);
+    }
+
+    if (global_tox == NULL || global_toxav == NULL)
+    {
+        write_log("start_tox_service: there is no Tox, not starting");
+        return -1;
     }
 
     // --------- Tox callbacks --------- 

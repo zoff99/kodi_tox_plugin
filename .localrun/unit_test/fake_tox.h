@@ -20,6 +20,12 @@ void fake_set_friend_name(uint32_t friend_number, const char *name);
 // make toxav_answer() fail
 void fake_set_answer_fails(bool fails);
 
+// make tox_new() fail with this error (a TOX_ERR_NEW value, 0 = no error)
+void fake_set_new_error(int error);
+
+// make toxav_new() fail
+void fake_set_toxav_fails(bool fails);
+
 // make tox_friend_add_norequest() fail
 void fake_set_friend_add_fails(bool fails);
 

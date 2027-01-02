@@ -16,6 +16,8 @@ static int g_answers[FAKE_MAX_FRIENDS];
 static int g_cancels[FAKE_MAX_FRIENDS];
 static bool g_answer_fails = false;
 static bool g_friend_add_fails = false;
+static int g_new_error = 0;
+static bool g_toxav_fails = false;
 static uint32_t g_random = 0;
 static uint32_t g_nospam = 0;
 
@@ -32,6 +34,8 @@ void fake_reset(void)
     memset(g_cancels, 0, sizeof(g_cancels));
     g_answer_fails = false;
     g_friend_add_fails = false;
+    g_new_error = 0;
+    g_toxav_fails = false;
     g_random = 0;
     g_nospam = 0;
     pthread_mutex_unlock(&g_lock);
@@ -65,6 +69,20 @@ void fake_set_friend_add_fails(bool fails)
 {
     pthread_mutex_lock(&g_lock);
     g_friend_add_fails = fails;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void fake_set_new_error(int error)
+{
+    pthread_mutex_lock(&g_lock);
+    g_new_error = error;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void fake_set_toxav_fails(bool fails)
+{
+    pthread_mutex_lock(&g_lock);
+    g_toxav_fails = fails;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -109,14 +127,27 @@ int fake_cancel_count(uint32_t friend_number)
 
 // ------------- tox -------------
 
+static Tox *new_tox(Tox_Err_New *error)
+{
+    pthread_mutex_lock(&g_lock);
+    int new_error = g_new_error;
+    pthread_mutex_unlock(&g_lock);
+
+    if (error != NULL)
+    {
+        *error = (Tox_Err_New)new_error;
+    }
+    return (new_error == 0) ? (Tox *)&g_tox_object : NULL;
+}
+
 Tox *tox_new(const struct Tox_Options *options, Tox_Err_New *error)
 {
-    return (Tox *)&g_tox_object;
+    return new_tox(error);
 }
 
 Tox *tox_utils_new(const struct Tox_Options *options, Tox_Err_New *error)
 {
-    return (Tox *)&g_tox_object;
+    return new_tox(error);
 }
 
 void tox_kill(Tox *tox)
@@ -308,7 +339,15 @@ void tox_utils_friend_lossless_packet_cb(Tox *tox, uint32_t friend_number, const
 
 ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
 {
-    return (ToxAV *)&g_toxav_object;
+    pthread_mutex_lock(&g_lock);
+    bool fails = g_toxav_fails;
+    pthread_mutex_unlock(&g_lock);
+
+    if (error != NULL)
+    {
+        *error = fails ? TOXAV_ERR_NEW_MALLOC : TOXAV_ERR_NEW_OK;
+    }
+    return fails ? NULL : (ToxAV *)&g_toxav_object;
 }
 
 void toxav_kill(ToxAV *av)

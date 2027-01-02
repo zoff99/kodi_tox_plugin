@@ -861,6 +861,73 @@ static void test_failed_save_keeps_the_old_file(void)
     remove_test_profile();
 }
 
+static void write_savedata(const char *text)
+{
+    char path[MAX_PATH_LEN + 20];
+    snprintf(path, sizeof(path), "%ssavedata.tox", g_profile_dir);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f != NULL)
+    {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+// Tox can not start: nothing may run, and the savedata file must not change
+static void check_tox_does_not_start(const char *expected)
+{
+    CHECK(strcmp(init(NULL), expected) == 0);
+    CHECK(global_tox == NULL && global_toxav == NULL);
+    CHECK(start_tox_service() == -1);
+    CHECK(!g_loop_running);
+    CHECK(stop_tox_service() == 0);
+}
+
+static void test_damaged_savedata_does_not_crash(void)
+{
+    reset_all();
+    use_test_profile();
+    char path[MAX_PATH_LEN + 20];
+    snprintf(path, sizeof(path), "%ssavedata.tox", g_profile_dir);
+
+    // an empty file
+    write_savedata("");
+    check_tox_does_not_start("error_savedata_damaged");
+
+    // toxcore does not like the data
+    write_savedata("broken");
+    fake_set_new_error(TOX_ERR_NEW_LOAD_BAD_FORMAT);
+    check_tox_does_not_start("error_savedata_damaged");
+    struct stat info;
+    CHECK(stat(path, &info) == 0 && info.st_size == 6);
+
+    // a problem that has nothing to do with the file
+    fake_set_new_error(TOX_ERR_NEW_PORT_ALLOC);
+    check_tox_does_not_start("error_initializing_tox_instance");
+    fake_set_new_error(0);
+    fake_set_toxav_fails(true);
+    check_tox_does_not_start("error_initializing_tox_instance");
+    fake_set_toxav_fails(false);
+
+    // a directory in place of the file, and a link that goes in circles
+    remove(path);
+    CHECK(mkdir(path, 0700) == 0);
+    check_tox_does_not_start("error_savedata_damaged");
+    rmdir(path);
+    CHECK(symlink(path, path) == 0);
+    check_tox_does_not_start("error_savedata_damaged");
+    remove(path);
+
+    // no file: a first start, this must still work
+    CHECK(strlen(init(NULL)) == TOX_ADDRESS_SIZE * 2);
+    CHECK(global_tox != NULL && global_toxav != NULL);
+    global_tox = NULL;
+    global_toxav = NULL;
+
+    remove_test_profile();
+}
+
 static void test_tox_id_buffer(void)
 {
     reset_all();
@@ -1099,6 +1166,7 @@ int main(void)
     RUN_TEST(test_bad_vp8_pictures);
     RUN_TEST(test_new_friend_changes_the_nospam);
     RUN_TEST(test_failed_save_keeps_the_old_file);
+    RUN_TEST(test_damaged_savedata_does_not_crash);
     RUN_TEST(test_tox_id_buffer);
     RUN_TEST(test_read_tox_id_while_it_changes);
     RUN_TEST(test_stop_hangs_up_all_calls);
