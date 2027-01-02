@@ -138,6 +138,10 @@ def get_native_hex_string(native_lib, profile_dir_path):
         xbmc.log(f"[plugin.video.koditox] Native initialization error: {str(e)}", xbmc.LOGERROR)
         return "error_loading_native_lib"
 
+    # Tox could not be created, then there is no Tox ID
+    if hex_string.startswith("error"):
+        return hex_string
+
     # the Tox ID changes after every new friend, init() only knows the one from
     # the start
     try:
@@ -161,10 +165,23 @@ def get_profile_path():
         os.makedirs(profile_path, exist_ok=True)
     return profile_path
 
-def make_qr_image(native_lib, profile_path):
-    """Draws the QR code of the current Tox ID. Returns the image path."""
-    hex_string = get_native_hex_string(native_lib, profile_path)
+def show_tox_error(error, profile_path):
+    """Tells the user why there is no Tox."""
+    xbmc.log(f"[plugin.video.koditox] Tox is not available: {error}", xbmc.LOGERROR)
 
+    if error == "error_savedata_damaged":
+        # the whole path is too long for the dialog
+        savedata_path = os.path.join(profile_path, 'savedata.tox')
+        xbmc.log(f"[plugin.video.koditox] Damaged file: {savedata_path}", xbmc.LOGERROR)
+        text = ("The file savedata.tox is damaged.[CR]"
+                "Restore a backup, or delete it to get a new Tox ID (all friends must add Kodi again).[CR]"
+                "Folder: addon_data/plugin.video.koditox")
+    else:
+        text = "Tox can not start. See /tmp/koditox.log and kodi.log for the reason."
+    xbmcgui.Dialog().ok("KodiTox", text)
+
+def make_qr_image(hex_string, profile_path):
+    """Draws the QR code of this Tox ID. Returns the image path."""
     qr = qrcode.QRCode(version=1, box_size=10, border=4)
     qr.add_data(hex_string)
     xbmc.log(f"[plugin.video.koditox] ToxID: {hex_string}", xbmc.LOGINFO)
@@ -190,7 +207,12 @@ def make_qr_image(native_lib, profile_path):
 def show_qr(native_lib, profile_path):
     """Shows the QR code of the current Tox ID."""
     try:
-        qr_image_path = make_qr_image(native_lib, profile_path)
+        hex_string = get_native_hex_string(native_lib, profile_path)
+        if hex_string.startswith("error"):
+            show_tox_error(hex_string, profile_path)
+            return
+
+        qr_image_path = make_qr_image(hex_string, profile_path)
         xbmc.executebuiltin(f'ShowPicture("{qr_image_path}")')
     except Exception as e:
         xbmc.log(f"[plugin.video.koditox] Could not show the QR code: {e}", xbmc.LOGERROR)
@@ -229,8 +251,11 @@ def build_main_menu(handle, base_url, native_lib, profile_path):
 
 def start_tox(native_lib, profile_path):
     try:
-        get_native_hex_string(native_lib, profile_path)
-        
+        hex_string = get_native_hex_string(native_lib, profile_path)
+        if hex_string.startswith("error"):
+            show_tox_error(hex_string, profile_path)
+            return
+
         native_lib.start_tox_service.restype = ctypes.c_int
         status = native_lib.start_tox_service()
         
