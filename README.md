@@ -47,7 +47,7 @@ Recommended clients include:
 ### Installation Steps
 1. Install the [plugin.video.koditox.zip](https://github.com/zoff99/kodi_tox_plugin/releases) on your Kodi system
 2. Open the add-on and select **`Start Tox`** to start the Tox service
-3. Scan the QR code (**`Show Hex QR`**) with your Tox client to add Kodi as a friend
+3. Scan the QR code (**`Show QR Code`**) with your Tox client to add Kodi as a friend
 
 ### Watching a Call
 1. **Start the video call on your Tox client first**
@@ -83,8 +83,8 @@ Kodi keeps a buffer and plays a live stream about 1.5 to 2 seconds late.
 > Only share your Tox ID / QR code with people you trust.
 >
 > Every Tox ID works for **one** new friend. After that it changes (a new "nospam" value), and the
-> next friend needs the new one. Friends you have already stay connected. Open "Show Hex QR" again
-> to get the current QR code. Every new Tox ID is also written to `/tmp/koditox.log`.
+> next friend needs the new one. Friends you have already stay connected. "Show QR Code" always
+> shows the current one. Every new Tox ID is also written to `/tmp/koditox.log`.
 
 ## How it works
 

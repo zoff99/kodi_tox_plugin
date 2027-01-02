@@ -162,7 +162,7 @@ def get_profile_path():
     return profile_path
 
 def make_qr_image(native_lib, profile_path):
-    """Draws the QR code of the current Tox ID. Returns (Tox ID, image path)."""
+    """Draws the QR code of the current Tox ID. Returns the image path."""
     hex_string = get_native_hex_string(native_lib, profile_path)
 
     qr = qrcode.QRCode(version=1, box_size=10, border=4)
@@ -185,23 +185,25 @@ def make_qr_image(native_lib, profile_path):
     except OSError as e:
         xbmc.log(f"[plugin.video.koditox] Could not remove an old QR code: {e}", xbmc.LOGWARNING)
 
-    return hex_string, qr_image_path
+    return qr_image_path
 
 def show_qr(native_lib, profile_path):
-    """Shows the QR code of the current Tox ID, also when the menu is older."""
+    """Shows the QR code of the current Tox ID."""
     try:
-        _, qr_image_path = make_qr_image(native_lib, profile_path)
-        # the menu still has the old Tox ID if a friend was added since then
-        xbmc.executebuiltin('Container.Refresh')
+        qr_image_path = make_qr_image(native_lib, profile_path)
         xbmc.executebuiltin(f'ShowPicture("{qr_image_path}")')
     except Exception as e:
         xbmc.log(f"[plugin.video.koditox] Could not show the QR code: {e}", xbmc.LOGERROR)
 
 def build_main_menu(handle, base_url, native_lib, profile_path):
-    hex_string, qr_image_path = make_qr_image(native_lib, profile_path)
+    # this also creates the Tox ID at the very first start
+    hex_string = get_native_hex_string(native_lib, profile_path)
+    xbmc.log(f"[plugin.video.koditox] ToxID: {hex_string}", xbmc.LOGINFO)
 
-    qr_item = xbmcgui.ListItem(label=f"Show Hex QR: {hex_string}")
-    qr_item.setArt({'thumb': qr_image_path, 'icon': qr_image_path, 'poster': qr_image_path})
+    # no Tox ID and no QR code here: an open menu would keep the old ones after
+    # a new friend was added
+    qr_item = xbmcgui.ListItem(label="Show QR Code")
+    qr_item.setArt({'icon': 'DefaultPicture.png', 'thumb': 'DefaultPicture.png'})
     qr_url = f"{base_url}?action=show_qr"
     xbmcplugin.addDirectoryItem(handle, url=qr_url, listitem=qr_item, isFolder=False)
     
@@ -223,8 +225,7 @@ def build_main_menu(handle, base_url, native_lib, profile_path):
     stop_url = f"{base_url}?action=stop"
     xbmcplugin.addDirectoryItem(handle, url=stop_url, listitem=stop_item, isFolder=False)
     
-    # do not keep this menu, the Tox ID can be a new one the next time
-    xbmcplugin.endOfDirectory(handle, cacheToDisc=False)
+    xbmcplugin.endOfDirectory(handle)
 
 def start_tox(native_lib, profile_path):
     try:
