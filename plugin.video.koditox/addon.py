@@ -57,6 +57,9 @@ OUTPUT_DELAY_MS = 450
 # how often the CPU load on the OSD is measured (Linux only)
 CPU_INTERVAL_SECONDS = 2.0
 
+# a Tox ID has 76 hex digits, and a 0 at the end
+TOX_ID_BUFFER_SIZE = 77
+
 # room for the names of all callers (9 names of up to 31 bytes, with line breaks)
 CALLER_NAMES_BUFFER_SIZE = 512
 # a longer list of caller names is put on two OSD lines
@@ -130,10 +133,26 @@ def get_native_hex_string(native_lib, profile_dir_path):
 
         profile_dir_bytes = profile_dir_path.encode('utf-8')
         hex_bytes = native_lib.init(profile_dir_bytes)
-        return hex_bytes.decode('utf-8')
+        hex_string = hex_bytes.decode('utf-8')
     except Exception as e:
         xbmc.log(f"[plugin.video.koditox] Native initialization error: {str(e)}", xbmc.LOGERROR)
         return "error_loading_native_lib"
+
+    # the Tox ID changes after every new friend, init() only knows the one from
+    # the start
+    try:
+        id_buffer = ctypes.create_string_buffer(TOX_ID_BUFFER_SIZE)
+        native_lib.get_tox_id.argtypes = [ctypes.c_char_p, ctypes.c_uint32]
+        native_lib.get_tox_id.restype = ctypes.c_int
+        if native_lib.get_tox_id(id_buffer, TOX_ID_BUFFER_SIZE) > 0:
+            hex_string = id_buffer.value.decode('utf-8')
+    except AttributeError:
+        # an older library has no get_tox_id, there the Tox ID never changes
+        pass
+    except Exception as e:
+        xbmc.log(f"[plugin.video.koditox] Could not read the Tox ID: {e}", xbmc.LOGERROR)
+
+    return hex_string
 
 def get_profile_path():
     addon_profile_dir = xbmcaddon.Addon().getAddonInfo('profile')
@@ -142,21 +161,48 @@ def get_profile_path():
         os.makedirs(profile_path, exist_ok=True)
     return profile_path
 
-def build_main_menu(handle, base_url, native_lib, profile_path):
+def make_qr_image(native_lib, profile_path):
+    """Draws the QR code of the current Tox ID. Returns (Tox ID, image path)."""
     hex_string = get_native_hex_string(native_lib, profile_path)
-    
+
     qr = qrcode.QRCode(version=1, box_size=10, border=4)
     qr.add_data(hex_string)
     xbmc.log(f"[plugin.video.koditox] ToxID: {hex_string}", xbmc.LOGINFO)
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white")
     
-    qr_image_path = os.path.join(profile_path, 'qrcode.png')
+    # Kodi remembers pictures by their name, so every Tox ID needs its own name.
+    # The last 12 digits are the part that changes
+    qr_image_name = f"qrcode_{hex_string[-12:]}.png"
+    qr_image_path = os.path.join(profile_path, qr_image_name)
     img.save(qr_image_path)
-    
+
+    # remove the pictures of old Tox IDs
+    try:
+        for name in os.listdir(profile_path):
+            if name.startswith('qrcode') and name.endswith('.png') and name != qr_image_name:
+                os.remove(os.path.join(profile_path, name))
+    except OSError as e:
+        xbmc.log(f"[plugin.video.koditox] Could not remove an old QR code: {e}", xbmc.LOGWARNING)
+
+    return hex_string, qr_image_path
+
+def show_qr(native_lib, profile_path):
+    """Shows the QR code of the current Tox ID, also when the menu is older."""
+    try:
+        _, qr_image_path = make_qr_image(native_lib, profile_path)
+        # the menu still has the old Tox ID if a friend was added since then
+        xbmc.executebuiltin('Container.Refresh')
+        xbmc.executebuiltin(f'ShowPicture("{qr_image_path}")')
+    except Exception as e:
+        xbmc.log(f"[plugin.video.koditox] Could not show the QR code: {e}", xbmc.LOGERROR)
+
+def build_main_menu(handle, base_url, native_lib, profile_path):
+    hex_string, qr_image_path = make_qr_image(native_lib, profile_path)
+
     qr_item = xbmcgui.ListItem(label=f"Show Hex QR: {hex_string}")
     qr_item.setArt({'thumb': qr_image_path, 'icon': qr_image_path, 'poster': qr_image_path})
-    qr_url = f"executebuiltin(ShowPicture({qr_image_path}))"
+    qr_url = f"{base_url}?action=show_qr"
     xbmcplugin.addDirectoryItem(handle, url=qr_url, listitem=qr_item, isFolder=False)
     
     start_item = xbmcgui.ListItem(label="Start Tox")
@@ -177,7 +223,8 @@ def build_main_menu(handle, base_url, native_lib, profile_path):
     stop_url = f"{base_url}?action=stop"
     xbmcplugin.addDirectoryItem(handle, url=stop_url, listitem=stop_item, isFolder=False)
     
-    xbmcplugin.endOfDirectory(handle)
+    # do not keep this menu, the Tox ID can be a new one the next time
+    xbmcplugin.endOfDirectory(handle, cacheToDisc=False)
 
 def start_tox(native_lib, profile_path):
     try:
@@ -907,6 +954,8 @@ def run():
         start_tox(native_lib, profile_path)
     elif action == 'stop':
         stop_tox(native_lib)
+    elif action == 'show_qr':
+        show_qr(native_lib, profile_path)
     elif action == 'play_video':
         play_video(handle, native_lib)
     else:
