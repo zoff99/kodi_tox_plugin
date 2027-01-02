@@ -801,7 +801,17 @@ void update_savedata_file(const Tox *tox)
 {
     if (!tox) return;
     size_t size = tox_get_savedata_size(tox);
+    if (size == 0)
+    {
+        write_log("update_savedata_file: nothing to save");
+        return;
+    }
     char *savedata = calloc(1, size);
+    if (savedata == NULL)
+    {
+        write_log("update_savedata_file: out of memory");
+        return;
+    }
     tox_get_savedata(tox, (uint8_t *)savedata);
 
     char savedata_filename[MAX_PATH_LEN];
@@ -817,12 +827,33 @@ void update_savedata_file(const Tox *tox)
     }
 
     FILE *f = fopen(savedata_tmp_filename, "wb");
-    if (f) {
-        fwrite(savedata, size, 1, f);
-        fclose(f);
-        rename(savedata_tmp_filename, savedata_filename);
+    if (f == NULL)
+    {
+        write_log("update_savedata_file: could not open the temporary file");
+        free(savedata);
+        return;
+    }
+
+    // a full disk can show up in fwrite() or only in fclose(), check both
+    bool written = (fwrite(savedata, size, 1, f) == 1);
+    if (fclose(f) != 0)
+    {
+        written = false;
     }
     free(savedata);
+
+    // only a complete file may replace the last good one
+    if (!written)
+    {
+        write_log("update_savedata_file: could not write, keeping the old file");
+        remove(savedata_tmp_filename);
+        return;
+    }
+
+    if (rename(savedata_tmp_filename, savedata_filename) != 0)
+    {
+        write_log("update_savedata_file: could not replace the old file");
+    }
 }
 
 EXPORT const char* init(const char* profile_dir) {
