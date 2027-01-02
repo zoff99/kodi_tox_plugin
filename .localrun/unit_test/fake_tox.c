@@ -15,6 +15,9 @@ static bool g_known[FAKE_MAX_FRIENDS];
 static int g_answers[FAKE_MAX_FRIENDS];
 static int g_cancels[FAKE_MAX_FRIENDS];
 static bool g_answer_fails = false;
+static bool g_friend_add_fails = false;
+static uint32_t g_random = 0;
+static uint32_t g_nospam = 0;
 
 // only the addresses of these are used
 static int g_tox_object;
@@ -28,6 +31,9 @@ void fake_reset(void)
     memset(g_answers, 0, sizeof(g_answers));
     memset(g_cancels, 0, sizeof(g_cancels));
     g_answer_fails = false;
+    g_friend_add_fails = false;
+    g_random = 0;
+    g_nospam = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -53,6 +59,29 @@ void fake_set_answer_fails(bool fails)
     pthread_mutex_lock(&g_lock);
     g_answer_fails = fails;
     pthread_mutex_unlock(&g_lock);
+}
+
+void fake_set_friend_add_fails(bool fails)
+{
+    pthread_mutex_lock(&g_lock);
+    g_friend_add_fails = fails;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void fake_set_random(uint32_t value)
+{
+    pthread_mutex_lock(&g_lock);
+    g_random = value;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// replaces the function of libsodium
+uint32_t randombytes_random(void)
+{
+    pthread_mutex_lock(&g_lock);
+    uint32_t value = g_random;
+    pthread_mutex_unlock(&g_lock);
+    return value;
 }
 
 static int read_counter(const int *counters, uint32_t friend_number)
@@ -115,11 +144,33 @@ size_t tox_get_savedata_size(const Tox *tox)
 void tox_get_savedata(const Tox *tox, uint8_t *savedata)
 {
     memset(savedata, 'x', 16);
+
+    // like toxcore, the savedata has the nospam value in it
+    uint32_t nospam = tox_self_get_nospam(tox);
+    memcpy(savedata, &nospam, sizeof(nospam));
+}
+
+// not protected by the lock on purpose: toxcore has no lock here either, so
+// ThreadSanitizer reports it if two threads use the same Tox
+void tox_self_set_nospam(Tox *tox, uint32_t nospam)
+{
+    g_nospam = nospam;
+}
+
+uint32_t tox_self_get_nospam(const Tox *tox)
+{
+    return g_nospam;
 }
 
 void tox_self_get_address(const Tox *tox, uint8_t *address)
 {
     memset(address, 0xAB, TOX_ADDRESS_SIZE);
+
+    // public key, nospam (most significant byte first), checksum
+    for (int i = 0; i < 4; i++)
+    {
+        address[TOX_PUBLIC_KEY_SIZE + i] = (uint8_t)(g_nospam >> (24 - 8 * i));
+    }
 }
 
 bool tox_self_set_name(Tox *tox, const uint8_t *name, size_t length, Tox_Err_Set_Info *error)
@@ -141,7 +192,15 @@ bool tox_add_tcp_relay(Tox *tox, const char *host, uint16_t port, const uint8_t 
 
 uint32_t tox_friend_add_norequest(Tox *tox, const uint8_t *public_key, Tox_Err_Friend_Add *error)
 {
-    return 0;
+    pthread_mutex_lock(&g_lock);
+    bool fails = g_friend_add_fails;
+    pthread_mutex_unlock(&g_lock);
+
+    if (error != NULL)
+    {
+        *error = fails ? TOX_ERR_FRIEND_ADD_ALREADY_SENT : TOX_ERR_FRIEND_ADD_OK;
+    }
+    return fails ? UINT32_MAX : 0;
 }
 
 size_t tox_friend_get_name_size(const Tox *tox, uint32_t friend_number, Tox_Err_Friend_Query *error)

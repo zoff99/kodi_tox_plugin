@@ -15,7 +15,8 @@ Pictures are made with x264 and the grid picture is decoded again to check it.
 ## Run
 
 Needs gcc, GNU make, pkg-config and the development packages of FFmpeg and
-x264 (Debian/Ubuntu: `libavcodec-dev libavformat-dev libavutil-dev libx264-dev`).
+x264 (Debian/Ubuntu: `libavcodec-dev libavformat-dev libavutil-dev libx264-dev`,
+and `libsodium-dev` for its header).
 
 ```
 make test    # normal build

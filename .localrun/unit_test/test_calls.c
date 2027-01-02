@@ -742,6 +742,187 @@ static void test_bad_vp8_pictures(void)
     is_streaming_active = 0;
 }
 
+// a friend request, like toxcore hands it over
+static void friend_request(void)
+{
+    const uint8_t public_key[TOX_PUBLIC_KEY_SIZE] = {1, 2, 3};
+    const uint8_t message[] = "hello";
+    friend_request_cb((Tox *)&g_fake_av, public_key, message, sizeof(message), NULL);
+}
+
+// the nospam part of the Tox ID that Python gets
+static bool tox_id_has_nospam(const char *nospam)
+{
+    char id[TOX_ADDRESS_SIZE * 2 + 1];
+    return get_tox_id(id, sizeof(id)) == TOX_ADDRESS_SIZE * 2
+           && strncmp(id + TOX_PUBLIC_KEY_SIZE * 2, nospam, 8) == 0;
+}
+
+// the nospam value in the savedata file, or 0
+static uint32_t saved_nospam(void)
+{
+    char path[MAX_PATH_LEN + 20];
+    snprintf(path, sizeof(path), "%ssavedata.tox", g_profile_dir);
+    uint32_t nospam = 0;
+    FILE *f = fopen(path, "rb");
+    if (f != NULL)
+    {
+        if (fread(&nospam, sizeof(nospam), 1, f) != 1)
+        {
+            nospam = 0;
+        }
+        fclose(f);
+    }
+    return nospam;
+}
+
+static void use_test_profile(void)
+{
+    char dir[] = "/tmp/koditox_test_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(g_profile_dir, sizeof(g_profile_dir), "%s/", dir);
+}
+
+static void remove_test_profile(void)
+{
+    char path[MAX_PATH_LEN + 20];
+    snprintf(path, sizeof(path), "%ssavedata.tox", g_profile_dir);
+    remove(path);
+    snprintf(path, sizeof(path), "%ssavedata.tox.tmp", g_profile_dir);
+    rmdir(path);
+    rmdir(g_profile_dir);
+    g_profile_dir[0] = '\0';
+}
+
+static void test_new_friend_changes_the_nospam(void)
+{
+    reset_all();
+    use_test_profile();
+    update_tox_id((Tox *)&g_fake_av);
+    CHECK(tox_id_has_nospam("00000000"));
+
+    fake_set_random(0x12345678);
+    friend_request();
+    CHECK(tox_id_has_nospam("12345678"));
+    CHECK(saved_nospam() == 0x12345678);
+
+    // the same random value again still gives a new ID, also at the very end
+    friend_request();
+    CHECK(tox_id_has_nospam("12345679"));
+    fake_set_random(UINT32_MAX);
+    friend_request();
+    friend_request();
+    CHECK(tox_id_has_nospam("00000000"));
+
+    // no friend was added: nothing changes
+    fake_set_random(0x12345678);
+    friend_request();
+    fake_set_random(0xAAAAAAAA);
+    fake_set_friend_add_fails(true);
+    friend_request();
+    CHECK(tox_id_has_nospam("12345678"));
+    CHECK(saved_nospam() == 0x12345678);
+
+    remove_test_profile();
+}
+
+// the new file can not be written: the old one must stay
+static void test_failed_save_keeps_the_old_file(void)
+{
+    reset_all();
+    use_test_profile();
+    fake_set_random(0x11111111);
+    friend_request();
+    CHECK(saved_nospam() == 0x11111111);
+
+    // a directory in place of the temporary file
+    char path[MAX_PATH_LEN + 20];
+    snprintf(path, sizeof(path), "%ssavedata.tox.tmp", g_profile_dir);
+    CHECK(mkdir(path, 0700) == 0);
+    fake_set_random(0x22222222);
+    friend_request();
+    CHECK(saved_nospam() == 0x11111111);
+    CHECK(tox_id_has_nospam("22222222"));
+    rmdir(path);
+
+    // a full disk: every write works, but nothing can be stored
+    if (symlink("/dev/full", path) == 0)
+    {
+        fake_set_random(0x33333333);
+        friend_request();
+        CHECK(saved_nospam() == 0x11111111);
+    }
+
+    // the next one works again
+    fake_set_random(0x44444444);
+    friend_request();
+    CHECK(saved_nospam() == 0x44444444);
+
+    remove_test_profile();
+}
+
+static void test_tox_id_buffer(void)
+{
+    reset_all();
+    update_tox_id((Tox *)&g_fake_av);
+
+    CHECK(get_tox_id(NULL, 100) == 0);
+    char *exact = malloc(TOX_ADDRESS_SIZE * 2 + 1);
+    CHECK(get_tox_id(exact, 0) == 0);
+    CHECK(get_tox_id(exact, TOX_ADDRESS_SIZE * 2) == 0);
+    CHECK(exact[0] == '\0');
+    CHECK(get_tox_id(exact, TOX_ADDRESS_SIZE * 2 + 1) == TOX_ADDRESS_SIZE * 2);
+    free(exact);
+}
+
+static atomic_bool g_read_ids;
+static atomic_int g_broken_ids;
+
+static void *read_tox_ids(void *arg)
+{
+    (void)arg;
+    while (g_read_ids)
+    {
+        char id[TOX_ADDRESS_SIZE * 2 + 1];
+        get_tox_id(id, sizeof(id));
+        // the test only uses values like 77777777, a mix is a broken read
+        const char *nospam = id + TOX_PUBLIC_KEY_SIZE * 2;
+        for (int i = 1; i < 8; i++)
+        {
+            if (nospam[i] != nospam[0])
+            {
+                g_broken_ids++;
+            }
+        }
+    }
+    return NULL;
+}
+
+// Python reads the Tox ID while new friends come in on the tox thread
+static void test_read_tox_id_while_it_changes(void)
+{
+    reset_all();
+    use_test_profile();
+    update_tox_id((Tox *)&g_fake_av);
+    g_read_ids = true;
+    g_broken_ids = 0;
+    pthread_t readers[2];
+    pthread_create(&readers[0], NULL, read_tox_ids, NULL);
+    pthread_create(&readers[1], NULL, read_tox_ids, NULL);
+
+    for (uint32_t i = 0; i < 1000; i++)
+    {
+        fake_set_random(0x11111111 * (i % 15 + 1));
+        friend_request();
+    }
+
+    g_read_ids = false;
+    pthread_join(readers[0], NULL);
+    pthread_join(readers[1], NULL);
+    CHECK(g_broken_ids == 0);
+    remove_test_profile();
+}
+
 static void test_stop_hangs_up_all_calls(void)
 {
     reset_all();
@@ -916,6 +1097,10 @@ int main(void)
     RUN_TEST(test_switch_between_h264_and_h265);
     RUN_TEST(test_h264_and_vp8_in_the_grid);
     RUN_TEST(test_bad_vp8_pictures);
+    RUN_TEST(test_new_friend_changes_the_nospam);
+    RUN_TEST(test_failed_save_keeps_the_old_file);
+    RUN_TEST(test_tox_id_buffer);
+    RUN_TEST(test_read_tox_id_while_it_changes);
     RUN_TEST(test_stop_hangs_up_all_calls);
     RUN_TEST(test_threads_at_the_same_time);
     return test_summary("test_calls");

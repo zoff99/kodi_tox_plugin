@@ -15,6 +15,8 @@
 
 #include <libavutil/time.h>
 
+#include <sodium.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -75,7 +77,13 @@ static struct sockaddr_in kodi_addr;
 static char g_profile_dir[MAX_PATH_LEN] = {0};
 static Tox *global_tox = NULL;
 static ToxAV *global_toxav = NULL;
+// the Tox ID as it was when Tox started. init() gives this buffer to Python, so
+// it must not be changed while Tox runs. Use get_tox_id() for the current one
 static char g_tox_id_hexstr[TOX_ADDRESS_SIZE * 2 + 1] = {0};
+// the current Tox ID. written by the tox thread and read by Python, only use it
+// while holding g_tox_id_lock
+static char g_current_tox_id[TOX_ADDRESS_SIZE * 2 + 1] = {0};
+static pthread_mutex_t g_tox_id_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *tox_name = "KodiTox";
 
 volatile int is_streaming_active = 0;
@@ -856,6 +864,67 @@ void update_savedata_file(const Tox *tox)
     }
 }
 
+// takes the Tox ID from toxcore and keeps a copy for get_tox_id().
+// call this only from the tox thread, or while the tox thread is not running
+static void update_tox_id(const Tox *tox)
+{
+    uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
+    char tox_id_hex[TOX_ADDRESS_SIZE * 2 + 1] = {0};
+
+    tox_self_get_address(tox, tox_id_bin);
+    for (size_t i = 0; i < TOX_ADDRESS_SIZE; i++)
+    {
+        snprintf(&tox_id_hex[i * 2], 3, "%02X", tox_id_bin[i]);
+    }
+
+    pthread_mutex_lock(&g_tox_id_lock);
+    memcpy(g_current_tox_id, tox_id_hex, sizeof(g_current_tox_id));
+    pthread_mutex_unlock(&g_tox_id_lock);
+
+    write_log("ToxID: %s", tox_id_hex);
+}
+
+// writes the current Tox ID (76 hex digits) into "out". "size" is the size of
+// "out" in bytes, it must be at least 77. returns the length of the text, or 0
+// if there is no Tox ID or if it does not fit. can be called from any thread
+EXPORT int get_tox_id(char *out, uint32_t size)
+{
+    if (out == NULL || size == 0)
+    {
+        return 0;
+    }
+    out[0] = '\0';
+
+    if (size < sizeof(g_current_tox_id))
+    {
+        return 0;
+    }
+
+    pthread_mutex_lock(&g_tox_id_lock);
+    memcpy(out, g_current_tox_id, sizeof(g_current_tox_id));
+    pthread_mutex_unlock(&g_tox_id_lock);
+
+    return (int)strlen(out);
+}
+
+// gives us a new random nospam value, this changes the last part of the Tox ID.
+// friends stay friends, but nobody can send a friend request with the old ID.
+// call this only from the tox thread
+static void change_nospam(Tox *tox)
+{
+    uint32_t old_nospam = tox_self_get_nospam(tox);
+    uint32_t new_nospam = randombytes_random();
+
+    // 1 in 4 billion, but then the ID would stay the same
+    if (new_nospam == old_nospam)
+    {
+        new_nospam = old_nospam + 1;
+    }
+
+    tox_self_set_nospam(tox, new_nospam);
+    update_tox_id(tox);
+}
+
 EXPORT const char* init(const char* profile_dir) {
     if (profile_dir != NULL && strlen(g_profile_dir) == 0) {
         snprintf(g_profile_dir, sizeof(g_profile_dir), "%s", profile_dir);
@@ -873,11 +942,8 @@ EXPORT const char* init(const char* profile_dir) {
     tox_self_set_name(global_tox, (uint8_t *)tox_name, strlen(tox_name), NULL);
     update_savedata_file(global_tox);
 
-    uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
-    tox_self_get_address(global_tox, tox_id_bin);
-    for (size_t i = 0; i < TOX_ADDRESS_SIZE; i++) {
-        snprintf(&g_tox_id_hexstr[i * 2], 3, "%02X", tox_id_bin[i]);
-    }
+    update_tox_id(global_tox);
+    get_tox_id(g_tox_id_hexstr, sizeof(g_tox_id_hexstr));
 
     TOXAV_ERR_NEW rc;
     global_toxav = toxav_new(global_tox, &rc);
@@ -888,9 +954,21 @@ EXPORT const char* init(const char* profile_dir) {
 
 void friend_request_cb(Tox *tox, const uint8_t *public_key, const uint8_t *message, size_t length, void *user_data)
 {
+    // toxcore calls this from tox_iterate(), so this is the tox thread
     write_log("new friend request");
-    tox_friend_add_norequest(tox, public_key, NULL);
-    update_savedata_file(global_tox);
+
+    TOX_ERR_FRIEND_ADD error = TOX_ERR_FRIEND_ADD_OK;
+    uint32_t friend_number = tox_friend_add_norequest(tox, public_key, &error);
+    if (friend_number == UINT32_MAX || error != TOX_ERR_FRIEND_ADD_OK)
+    {
+        write_log("could not add the friend, error %d", (int)error);
+        return;
+    }
+
+    // every Tox ID works for one new friend only. save both changes together
+    change_nospam(tox);
+    update_savedata_file(tox);
+    write_log("friend added, the old Tox ID can not be used anymore");
 }
 
 void on_tox_friend_status(Tox *tox, uint32_t friend_number, TOX_USER_STATUS status, void *user_data)

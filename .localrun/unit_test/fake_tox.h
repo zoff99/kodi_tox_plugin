@@ -20,6 +20,12 @@ void fake_set_friend_name(uint32_t friend_number, const char *name);
 // make toxav_answer() fail
 void fake_set_answer_fails(bool fails);
 
+// make tox_friend_add_norequest() fail
+void fake_set_friend_add_fails(bool fails);
+
+// the value that randombytes_random() returns next
+void fake_set_random(uint32_t value);
+
 // how often koditox answered, or hung up, the call of this friend
 int fake_answer_count(uint32_t friend_number);
 int fake_cancel_count(uint32_t friend_number);
