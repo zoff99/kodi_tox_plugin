@@ -81,6 +81,10 @@ Kodi keeps a buffer and plays a live stream about 1.5 to 2 seconds late.
 
 > **Note:** friend requests and calls are accepted automatically.
 > Only share your Tox ID / QR code with people you trust.
+>
+> Every Tox ID works for **one** new friend. After that it changes (a new "nospam" value), and the
+> next friend needs the new one. Friends you have already stay connected. Open "Show Hex QR" again
+> to get the current QR code. Every new Tox ID is also written to `/tmp/koditox.log`.
 
 ## How it works
 
